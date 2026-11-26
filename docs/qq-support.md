@@ -6,9 +6,29 @@ QQ 支持可行，但必须分层，不能把三种能力混为一谈：
 
 1. **用户导出/脱敏 JSONL**：已实现，支持群和私聊记录，适合可控导入、人工转述和其他导出器对接。
 2. **本机 NTQQ 已解密明文副本**：已实现有限的只读群消息适配器，复用 SQLite 与现有报告链路；不含取钥、解密和实时监听。
-3. **Mingle 官方 QQ Bot 在线收消息**：不在本仓库实现，也不因这次改造扩大权限。官方群事件仍只有 @ 机器人、回复机器人和私聊可达；没有“听全群”开关。
+3. **官方 Bot 网关事件导出（离线）**：**本次新增**，`qq_official_events` 读取已经导出的官方事件 JSON/JSONL，含覆盖审计。它不连接 QQ，也不把导出当成实时全量覆盖。
+4. **Mingle 官方 QQ Bot 在线收消息**：不在本仓库实现。Mingle 0.4.13 的 QQ 通道没有“听全群”开关，owner 的“听全部”会返回 `listen_unsupported`。
 
 本改造不使用非官方个人号协议，不绕过群权限，不访问 QQ 进程，不读取或提取任何密钥。
+
+## “接一个 QQ 账号”能不能解除权限墙
+
+结论：**部分可行，但不是换一个账号就自动听全群**。两种路径必须分开说：
+
+### (a) 再接一个 Mingle 官方 QQ Bot 连接（可行，但权限前提不变）
+
+- Mingle 0.4.13 支持一个 agent 有多个连接、也可以在同一平台接多个**不同** bot；`finishOnboarding` 明确以一个 bot 的 AppID/凭据为一条连接（同一个 bot 再扫一次只是重新绑定）。CLI 只能接 Telegram，QQ 连接必须由 **owner 在 Mingle 控制台**扫码或填 AppID/AppSecret，凭据不进聊天。
+- 用户口径里的“QQ 账号”若指机器人应用，实际是**另一个 QQ 开放平台 bot（新的 AppID）**，不是把个人 QQ 号登录进来。个人主体可创建的 bot 数量有限（官方 FAQ：个人认证 5 个），每个 bot 都要单独加群和授权。
+- 官方 FAQ（<https://bot.q.qq.com/wiki/bot_FAQ/>，sitemap 标注 2026-11-11 更新）写明：群主在添加机器人入群时点「设置权限」，或在群成员列表点机器人，可打开“接收全量消息能力”；群主允许后机器人才收到群内全部成员发言。个人主体的机器人只能被创建者添加到他自己是群主/管理员的群，个人主体暂不支持公开使用。
+- 官方文档此前给人“只有 `GROUP_AT_MESSAGE_CREATE`”的印象，现已核实：`https://bot.q.qq.com/wiki/develop/api-v2/autogen/event/group_message_create.html`（页面标注 2026-11-16 更新）列出 `GROUP_MESSAGE_CREATE`“群消息（全量模式）”，说明“当机器人开启了『接收所有消息』功能后，群里的每一条消息（不限于 @机器人）都会推送此事件”，Intent 为 `GROUP_AND_C2C_EVENT (1<<25)`；字段与 `GROUP_AT_MESSAGE_CREATE` 一致。事件索引还列出 `GROUP_MSG_RECEIVE` / `GROUP_MSG_REJECT` 开关事件。**但官方文档未承诺任意群可用**：是否收到仍取决于该群的群主设置、机器人主体和审核状态，必须以授权测试群实测为准。
+- Mingle 侧仍未打通“听全部”：本地 `D:/Mingle/core/dist/channels/qq/qq.js` 只声明私聊和 @ 可达，`toInbound` 把群消息硬编码为 `addressedToBot: true`；`dist/core/mingle.js` 的 `setListen` 对没有 `groupMessages: true` 的通道抛 `listen_unsupported`，QQ 通道没有该声明（有它的是飞书、Slack、Discord、Telegram）。Mingle 捆绑的 `@tencent-connect/qqbot-nodejs` 1.0.4 常量与 dispatcher **能识别** `GROUP_MESSAGE_CREATE`，但这只说明 SDK 能解码；Mingle 是否把这类事件当普通群消息送达 agent、是否允许持久旁听，本地代码无法证明，未做真人实测。
+- 因此，结论不是“接第二个账号就解决 20%”，而是：**第二个官方 bot 可以接；每个要全量的群仍必须由群主开启接收全量消息，而且 Mingle 自身不提供全量监听开关**。若 Mingle 不把 `GROUP_MESSAGE_CREATE` 送进 agent，替代方案是 owner 明确授权后，由单独的官方 SDK 采集器把事件导出成离线文件，本仓库的 `qq_official_events` 层负责读入和审计；这条线本次没有实施，也没有取钥或登录。
+
+### (b) 个人 QQ 号 / 非官方协议端（不实施）
+
+Mingle 的 QQ 通道是腾讯官方 bot 网关（扫码绑定 + WebSocket），没有个人 QQ 号登录通道；非官方协议端既不属于 Mingle 通道，也有平台规则与账号风险。本仓库不实现、不推荐，也不把这种来源冒充官方事件。
+
+来源与不确定性：上述官方 FAQ 与事件文档为 2026-11-27 公开网页核对结果；Mingle 行为来自本机 0.4.13 安装代码静态阅读。未连接任何账号、未加入测试群、未验证真实事件到达，不能据此宣称“已实时接入”。
 
 ## 支持矩阵
 
@@ -24,7 +44,8 @@ QQ 支持可行，但必须分层，不能把三种能力混为一谈：
 | QQ 取钥、SQLCipher 解密、WAL 快照 | 未实现 | 本仓库不访问进程、不保存密钥、不生成解密副本 |
 | QQ 富媒体完整语义 | 部分/未完成 | 媒体主要是占位和文件名；无 OCR、语音转写、完整卡片/转发展开 |
 | 持续监听本机库 | 未实现 | 当前是按时间窗读取静态副本 |
-| Mingle 官方 QQ Bot 全群旁听 | **不可能由本仓库提供** | 仍仅 @、回复和私聊；不伪造环境群消息 |
+| 官方网关事件导出（离线） | **已实现，仅读导出** | `qq_official_events`：统一 Chat/Message、去重键、游标、缺口、健康状态；不联网、不产生事件 |
+| Mingle 官方 QQ Bot 全群旁听 | **未实现/未验证** | Mingle 0.4.13 无 `groupMessages` 声明；官方 SDK 有全量事件名不等于 Mingle 已接通；不伪造环境群消息 |
 | 非官方个人号协议全群采集 | 不采用 | 有权限、条款和账号风险，且不等于 Mingle 官方通道 |
 
 ## NTQQ 格式研究（静态源码层面）
@@ -141,12 +162,49 @@ source:
   group_info_path: "D:/safe-plain/group_info.db"
 ```
 
-## 两条通道，不能互相冒充
+## 用法 C：官方网关事件导出（离线，带覆盖审计）
+
+示例：[`../examples/qq-official-events.jsonl`](../examples/qq-official-events.jsonl)，全部为虚构事件。
+输入可以是 `.jsonl`（每行一个记录）或 `.json`（记录数组 / `{"records": [...]}` / 单条记录）。记录类型：
+
+| record | 必填字段 | 作用 |
+|---|---|---|
+| `chat` | `id` | 群 OpenID 与群名（`kind=group`，私聊为 `private`） |
+| `member` | `chat_id`, `username` | 群成员 OpenID 与昵称；按 OpenID 而非名字建档案 |
+| `event` | `event_type`, `data`（或把官方字段写在顶层） | 官方事件；只接受 `GROUP_MESSAGE_CREATE` / `GROUP_AT_MESSAGE_CREATE` |
+| `cursor` | `chat_id`, `cursor` | 导出方记录的采集检查点，不要求连续 |
+| `gap` | `chat_id` | 明确记录断线/补采缺口，含 `from_cursor`、`to_cursor`、`reason` |
+| `health` | `state` | 导出方观察到的来源状态：`connected` / `reconnecting` / `offline` / `degraded` |
+
+`event` 可带 `cursor`、`captured_at`、`bot_app_id`；`data` 使用官方事件体字段：`id`、`group_openid`、`timestamp`、`message_type`、`author`、`content`、`attachments`、`mentions`、`message_scene`、`msg_elements`。官方 `message_type` 按 0=文本、3=卡片、101=并行、102=聊天记录、103=引用映射；未知值降级为 `unknown`，不从正文猜类型。
+
+运行：
+
+```bash
+python wechat_summary.py doctor --source-qq-official-events examples/qq-official-events.jsonl --json
+python wechat_summary.py list-chats --source-qq-official-events examples/qq-official-events.jsonl
+python wechat_summary.py brief --source-qq-official-events examples/qq-official-events.jsonl \
+  --chats "合成项目群 A" --period daily --date 2026-11-26 --out ./out/qq-official-brief
+```
+
+配置：
+
+```yaml
+source:
+  type: qq_official_events
+  path: "D:/authorized-export/group-events.jsonl"
+  qq_bot_app_id: "<导出对应的 bot AppID，可选>"
+```
+
+`doctor` 的 `coverage` 段给出：去重键（`平台|bot|群 OpenID|消息 ID`）、接受/重复/重叠补采计数、被忽略的社区事件名、逐群游标、缺口列表、最近来源健康状态和字段缺失降级列表。缺口和降级**不会**被写成“已覆盖”。同名不同人、跨群同消息 ID、断线重连后重叠补采、字段缺失均由合成测试覆盖。
+
+## 三条通道，不能互相冒充
 
 | 通道 | 能覆盖什么 | 不能覆盖什么 |
 |---|---|---|
 | 本机离线历史库 | 明文副本里实际存在的本机历史群消息，可包括未 @ 机器人的旧消息 | 没同步到桌面、未落盘、被清理、版本无法解析或私聊尚未适配的内容 |
-| Mingle 官方 QQ Bot | 官方网关实际推送的 @、回复和私聊 | 未 @ 的全群消息、完整成员列表及官方未开放能力 |
+| 官方事件导出（离线） | 导出文件里实际出现的官方网关事件，可含全量模式事件 | 导出方没抓取到/没给的群和时间段、缺口期、附件正文、来源自己的过滤规则 |
+| Mingle 官方 QQ Bot | 官方网关实际推送的 @、回复和私聊 | 未 @ 的全群消息、完整成员列表及官方未开放能力；全量事件是否送达 agent 未验证 |
 
 因此，离线解析成功也**不意味着 Allen 在 QQ 群里实时旁听成功**。在线简报只能基于实际到达的消息；离线简报必须标明数据截止时间、缺口和采集方式。
 
@@ -161,6 +219,14 @@ source:
 7. 核对 `earliest/latest`、消息数和 WAL 缺口，再把数据截止及局限写进报告。
 8. 验证后删除不再需要的明文副本、WAL 和临时文件；密钥不出现在命令行、日志、配置或 Git 中。
 9. 如需私聊或持续监听，分别建立独立合成 fixture 和权限评审，不从群表支持推断它们已经可用。
+
+## 真实接账号前需要 fortuna 明确授权什么
+
+1. **账号由 fortuna 在 Mingle 控制台连接**：要让 Allen 多一个 QQ bot 连接，fortuna 自己在控制台扫码/填写新 bot 的 AppID 与 AppSecret；不要在聊天里发凭据，也不要让本仓库保存或读取它们。若是第二个 QQ 连接，必须是一个**不同的 bot AppID**，同一个 bot 重新扫码只是重绑定。
+2. **测试群与权限由 fortuna 设置**：指定本人是群主/管理员的测试群，用最新版手机 QQ 把 bot 加进去，并在群资料页为该 bot 打开「接收所有消息」。个人主体机器人不能被添加到本人不是群主/管理员的群；其他群不要假设已覆盖。
+3. **确认采集边界**：明确哪些群、哪个时间范围允许采集，群成员是否知情；确认是否允许把官方 SDK 事件导出成本机文件供离线层读取。当前仓库没有采集器，也没有登录或抓包权限。
+4. **身份与路由**：给出该群里负责人对应的成员 OpenID（用于 @/本人识别），并确认事件应落在哪个 agent、哪个私聊简报渠道，以及摘要时间/免打扰时段。OpenID 不等于 QQ 号。
+5. **接受已知缺口**：官方 bot 没有历史消息回填、拿不到完整群成员列表、富媒体/语音/OCR 未验证；Mingle 是否把全量事件交给 agent 未验证。若实测发现 Mingle 通道仍只给 @ 消息，结论就是“接账号没有解除这个权限墙”，只能走授权的离线导出/人工导入，不硬做。
 
 ## 隐私与安全
 

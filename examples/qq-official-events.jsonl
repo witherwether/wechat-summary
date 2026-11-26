@@ -1,0 +1,21 @@
+{"record":"chat","id":"openid-group-alpha","name":"合成项目群 A","kind":"group","member_count":3}
+{"record":"chat","id":"openid-group-beta","name":"合成项目群 B","kind":"group","member_count":2}
+{"record":"member","chat_id":"openid-group-alpha","username":"openid-owner","nick_name":"fortuna","group_nick":"负责人"}
+{"record":"member","chat_id":"openid-group-alpha","username":"m-alpha-alice","nick_name":"阿梨","group_nick":"阿梨"}
+{"record":"member","chat_id":"openid-group-alpha","username":"m-alpha-bob","nick_name":"阿梨","group_nick":"阿梨"}
+{"record":"member","chat_id":"openid-group-beta","username":"m-beta-alice","nick_name":"阿梨"}
+{"record":"cursor","chat_id":"openid-group-alpha","cursor":100,"at":"2026-11-26T01:00:00+08:00"}
+{"record":"cursor","chat_id":"openid-group-beta","cursor":10,"at":"2026-11-26T01:00:00+08:00"}
+{"record":"health","state":"connected","at":"2026-11-26T00:55:00+08:00","detail":"合成导出：初始连接"}
+{"record":"event","bot_app_id":"synthetic-app","cursor":101,"captured_at":"2026-11-26T01:01:00+08:00","event_type":"GROUP_MESSAGE_CREATE","data":{"id":"evt-1001","group_openid":"openid-group-alpha","timestamp":"2026-11-26T01:00:30+08:00","message_type":0,"author":{"id":"openid-alice-global","member_openid":"m-alpha-alice","username":"阿梨","member_nickname":"阿梨","member_role":"member"},"content":"@fortuna 请今天确认发布窗口","mentions":[{"member_openid":"openid-owner","username":"fortuna"}],"message_scene":{"source":"default","ext":[]}}}
+{"record":"event","bot_app_id":"synthetic-app","cursor":101,"captured_at":"2026-11-26T01:02:00+08:00","event_type":"GROUP_MESSAGE_CREATE","data":{"id":"evt-1001","group_openid":"openid-group-alpha","timestamp":"2026-11-26T01:00:30+08:00","message_type":0,"author":{"member_openid":"m-alpha-alice","username":"阿梨"},"content":"@fortuna 请今天确认发布窗口"}}
+{"record":"event","bot_app_id":"synthetic-app","cursor":99,"captured_at":"2026-11-26T01:06:00+08:00","event_type":"GROUP_MESSAGE_CREATE","data":{"id":"evt-1002","group_openid":"openid-group-alpha","timestamp":"2026-11-25T23:50:00+08:00","message_type":0,"author":{"member_openid":"m-alpha-bob","username":"阿梨","member_nickname":"阿梨"},"content":"补采：昨天的决定没有撤销"}}
+{"record":"event","bot_app_id":"synthetic-app","cursor":11,"captured_at":"2026-11-26T01:00:40+08:00","event_type":"GROUP_MESSAGE_CREATE","data":{"id":"evt-1001","group_openid":"openid-group-beta","timestamp":"2026-11-26T01:00:35+08:00","message_type":0,"author":{"member_openid":"m-beta-alice","username":"阿梨"},"content":"另一个群用了相同消息 ID"}}
+{"record":"event","bot_app_id":"synthetic-app","cursor":12,"captured_at":"2026-11-26T01:08:00+08:00","event_type":"GROUP_MESSAGE_CREATE","data":{"group_openid":"openid-group-beta","author":{},"attachments":[{"filename":"合成方案.pdf","content_type":"application/pdf","size":1024}]}}
+{"record":"event","bot_app_id":"synthetic-app","cursor":102,"captured_at":"2026-11-26T01:08:30+08:00","event_type":"GROUP_AT_MESSAGE_CREATE","data":{"id":"evt-1004","group_openid":"openid-group-alpha","timestamp":"2026-11-26T01:08:20+08:00","message_type":0,"author":{"member_openid":"m-alpha-alice","username":"阿梨"},"content":"@机器人 汇总一下"}}
+{"record":"event","bot_app_id":"synthetic-app","cursor":103,"captured_at":"2026-11-26T01:09:00+08:00","event_type":"GROUP_MESSAGE_CREATE_V2","data":{"id":"evt-9999","group_openid":"openid-group-alpha","timestamp":"2026-11-26T01:09:00+08:00","content":"社区事件名不应被当成官方事件"}}
+{"record":"health","state":"offline","at":"2026-11-26T01:05:00+08:00","detail":"合成导出：模拟断线"}
+{"record":"health","state":"reconnecting","at":"2026-11-26T01:06:00+08:00","detail":"合成导出：模拟重连"}
+{"record":"health","state":"connected","at":"2026-11-26T01:07:00+08:00","detail":"合成导出：连接恢复"}
+{"record":"gap","chat_id":"openid-group-alpha","from_cursor":103,"to_cursor":119,"reason":"合成导出：断线期间没有事件，不能当作无消息","detected_at":"2026-11-26T01:07:00+08:00"}
+{"record":"cursor","chat_id":"openid-group-alpha","cursor":120,"at":"2026-11-26T01:10:00+08:00"}

@@ -27,3 +27,10 @@ NTQQ 字段和加密格式不是腾讯公开稳定 API。本次静态研究核�
 - 该项目致谢的 [`NapNeko/qq_dump_db`](https://github.com/NapNeko/qq_dump_db) 与 [`QQBackup/nt_msg_db_util`](https://github.com/QQBackup/nt_msg_db_util) 被用作进一步真实验证的线索；本次没有把它们的代码复制进本仓库，也没有运行任何取钥或解密流程。
 
 本仓库的 QQ 适配器是依据上述公开字段语义做的有限独立实现。详细支持范围和验证要求见 [`docs/qq-support.md`](docs/qq-support.md)。上游微信功能仍归 Andrew-liu；新增改造不冒称腾讯官方能力。
+
+## 本分支的第二阶段改造（离线官方事件层）
+
+1. 新增 `sources/qq_official_events.py`：只读已导出的 `GROUP_MESSAGE_CREATE` / `GROUP_AT_MESSAGE_CREATE` 事件，映射到统一 `Chat/Member/Message`，并输出去重键、采集游标、缺口记录、来源健康状态和字段缺失降级审计。
+2. `open_source` 与 CLI 增加 `--source-qq-official-events` / `source.type=qq_official_events`；新增虚构事件 fixture 与 5 个合成测试（同名不同人、跨群同消息 ID、重叠补采、缺口/健康、字段缺失）。
+3. 核实“接一个 QQ 账号”两条路径：Mingle 可接多个不同 bot，但每个群仍需群主开启“接收全量消息”，Mingle 0.4.13 无 `groupMessages` 声明；个人号/非官方协议不实施。证据来自 2026-11-27 核对的 QQ 官方 FAQ、事件文档和本机 Mingle 代码，未做真人实测。
+4. 未改动上游许可证与署名，未开 PR，未读取真实聊天库、未取钥、未联网监听。

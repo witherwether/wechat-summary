@@ -17,6 +17,7 @@ def open_source(
     source_json: str | None = None,
     source_qq_jsonl: str | None = None,
     source_qq_nt: str | None = None,
+    source_qq_official_events: str | None = None,
     group_info: str | None = None,
     account: str | None = None,
 ) -> Source:
@@ -38,6 +39,13 @@ def open_source(
         from .qq_nt import QqNtSource
 
         return QqNtSource(source_qq_nt, tz=tz, me=me, group_info_path=group_info)
+    if source_qq_official_events:
+        from .qq_official_events import QqOfficialEventSource
+
+        return QqOfficialEventSource(
+            source_qq_official_events, tz=tz, me=me,
+            bot_app_id=(src.get("qq_bot_app_id") or None),
+        )
     if source_dir:
         from .decrypted_dir import DecryptedDirSource
 
@@ -61,6 +69,14 @@ def open_source(
         if not src.get("path"):
             raise WSError("source_not_configured", "source.type=qq_nt 但未填写明文副本 source.path")
         return QqNtSource(src["path"], tz=tz, me=me, group_info_path=src.get("group_info_path") or None)
+    if kind == "qq_official_events":
+        from .qq_official_events import QqOfficialEventSource
+
+        if not src.get("path"):
+            raise WSError("source_not_configured", "source.type=qq_official_events 但未填写事件导出 source.path")
+        return QqOfficialEventSource(
+            src["path"], tz=tz, me=me, bot_app_id=(src.get("qq_bot_app_id") or None),
+        )
     if kind == "decrypted_dir":
         from .decrypted_dir import DecryptedDirSource
 
@@ -73,7 +89,10 @@ def open_source(
             account=account or src.get("account") or "",
             paths=src.get("paths") or {},
         )
-    raise WSError("config_invalid", f"不支持的 source.type：{kind}（可选 decrypted_dir / json / qq_jsonl / qq_nt）")
+    raise WSError(
+        "config_invalid",
+        f"不支持的 source.type：{kind}（可选 decrypted_dir / json / qq_jsonl / qq_nt / qq_official_events）",
+    )
 
 
 __all__ = ["Source", "open_source"]

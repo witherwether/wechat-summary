@@ -30,6 +30,8 @@ def _add_source(p: argparse.ArgumentParser) -> None:
     p.add_argument("--source-json", help="临时使用统一消息 JSON 作为数据源（离线/演示）")
     p.add_argument("--source-qq-jsonl", help="使用 QQ 用户导出/脱敏 JSONL（不读取 QQ 数据库）")
     p.add_argument("--source-qq-nt", help="只读解析 NTQQ 已解密明文副本；不取钥、不接受加密原库")
+    p.add_argument("--source-qq-official-events",
+                   help="读取已导出的 QQ 官方群消息事件 JSON/JSONL（离线；不联网、不取钥）")
     p.add_argument("--group-info", help="可选的 NTQQ group_info.db 明文副本，用于群名和成员数")
     p.add_argument("--account", help="镜像下有多个账号时选择其一（目录名片段）")
 
@@ -162,6 +164,7 @@ def _source_overrides(args: argparse.Namespace) -> dict[str, Any]:
         "source_json": getattr(args, "source_json", None),
         "source_qq_jsonl": getattr(args, "source_qq_jsonl", None),
         "source_qq_nt": getattr(args, "source_qq_nt", None),
+        "source_qq_official_events": getattr(args, "source_qq_official_events", None),
         "group_info": getattr(args, "group_info", None),
         "account": getattr(args, "account", None),
     }
@@ -177,7 +180,7 @@ def cmd_doctor(args, config):
 
     report["themes"] = [t["name"] for t in list_themes()]
     report["me_configured"] = bool(config["me"]["ids"] or config["me"]["names"])
-    if source.type_name in ("qq_jsonl", "qq_nt"):
+    if source.type_name in ("qq_jsonl", "qq_nt", "qq_official_events"):
         report["onboarding"] = None
         report["collection_notice"] = "QQ 离线输入无需微信 setup；官方 Bot 权限不因数据源适配而改变"
     else:

@@ -23,13 +23,13 @@
 
 ## 项目介绍
 
-wechat-summary 是一个本地运行的 Agent Skill，读取本机微信 4.x 的聊天记录，按你指定的一个或多个群生成日报、周报、月报。本改造版另外支持 QQ 用户导出/脱敏 JSONL，以及有限的 NTQQ 已解密明文群消息副本。
+wechat-summary 是一个本地运行的 Agent Skill，读取本机微信 4.x 的聊天记录，按你指定的一个或多个群生成日报、周报、月报。本改造版另外支持 QQ 用户导出/脱敏 JSONL、有限的 NTQQ 已解密明文群消息副本，以及官方 Bot 网关事件的离线导出（带覆盖审计）。
 
 报告输出为 Markdown 和不依赖外部资源的单文件 HTML，可选长图，提供 8 种版式风格。数据只在本机处理，脚本不调用任何大模型 API，语义部分由调用它的 Agent（Codex、Claude Code 等）自带的模型完成。
 
 > **改造副本与版权**：上游为 [Andrew-liu/wechat-summary v2.0.0](https://github.com/Andrew-liu/wechat-summary)，MIT，版权人 Andrew-liu。原 [LICENSE](LICENSE) 和完整 Git 历史保留；来源、修改和研究资料见 [UPSTREAM.md](UPSTREAM.md)。本分支不是上游官方发布。
 >
-> **QQ 不是全群监听**：QQ 支持分为离线历史副本/用户导入与官方 Bot 在线通道。本仓库不取钥、不解密、不使用个人号协议，也不让 Mingle 官方 QQ Bot 获得未 @ 群消息。支持矩阵见 [docs/qq-support.md](docs/qq-support.md)。
+> **QQ 不是实时全群监听**：QQ 支持分为离线历史副本/用户导入、官方事件导出和 Mingle 官方 Bot 在线通道。本仓库不取钥、不解密、不使用个人号协议；即使接第二个官方 bot，每个群仍需群主开启“接收所有消息”，Mingle 0.4.13 也没有“听全部”开关。支持矩阵见 [docs/qq-support.md](docs/qq-support.md)。
 
 ## 为何开发 wechat-summary
 
@@ -44,7 +44,7 @@ wechat-summary 把工作拆成三层：程序负责事实（取数、统计、�
 - 可核查：统计数字由程序计算，结论绑定消息 ID，凭空 ID、跨群引用、改写过的引文都会被拦下
 - 与我相关：按你的 wxid 和群昵称识别 @你、回复你的消息，单独成章
 - Allen 私聊情报简报：群、发言人、人物档案、群事件、证据归属和紧急度模型；每条消息进入 NOW 或 LATER，输出完整 JSON 和按会话分组的 Markdown
-- QQ 分层接入：用户导出/脱敏 JSONL 已可用；NTQQ 明文副本提供有限只读解析和合成 fixture，加密原库与未识别 schema 会明确拒绝
+- QQ 分层接入：用户导出/脱敏 JSONL 已可用；NTQQ 明文副本提供有限只读解析；官方事件导出带去重、游标、缺口与健康审计；加密原库与未识别 schema 会明确拒绝
 - 8 种风格：报纸（默认）、暖调、涂鸦手账、终端、瑞士网格、便当仪表盘、新粗野主义、水墨国风，章节编号居中、配色各异，带目录
 - 单文件 HTML：内联 SVG 图表，无外部请求，手机和桌面都能看；长图用本机 Chrome / Edge 截取
 - 一句话接入：把一句话发给 Agent，它自己装好技能和解密工具、定位微信数据（含自定义存储位置）、解密并写好配置，只在取钥、选群、选风格、定时这几步问你
@@ -229,7 +229,7 @@ python wechat_summary.py brief --source-qq-jsonl examples/qq-neutral.jsonl \
   --chats "合成情报群,合成私聊" --period daily --date 2026-11-26 --out ./out/qq-brief
 ```
 
-`brief.json` 完整保存每条消息的分流和证据；`brief.md` 默认最多展开 100 条 LATER。已有输出文件时拒绝覆盖。NTQQ 明文副本用法、JSONL schema、隐私风险和真实环境验证步骤见 [docs/qq-support.md](docs/qq-support.md)，分层设计见 [docs/architecture.md](docs/architecture.md)。
+`brief.json` 完整保存每条消息的分流和证据；`brief.md` 默认最多展开 100 条 LATER。已有输出文件时拒绝覆盖。官方事件导出可改用 `--source-qq-official-events examples/qq-official-events.jsonl`。NTQQ 明文副本用法、事件导出格式、隐私风险和真实环境验证步骤见 [docs/qq-support.md](docs/qq-support.md)，分层设计见 [docs/architecture.md](docs/architecture.md)。
 
 ## 测试
 
@@ -241,7 +241,7 @@ python -m pip install zstandard
 python -m unittest discover -s tests
 ```
 
-共 125 个离线测试，覆盖消息解析、群昵称、时间窗、统计、语义稿校验、8 种主题在多种场景下的渲染、端到端流程、接入流程、定时任务，以及 NOW/LATER、证据归属、QQ JSONL、NTQQ 明文 SQLite/Protobuf fixture 和加密库拒绝。测试不会定位或读取真实聊天数据库。
+共 139 个离线测试，覆盖消息解析、群昵称、时间窗、统计、语义稿校验、8 种主题在多种场景下的渲染、端到端流程、接入流程、定时任务，以及 NOW/LATER、证据归属、QQ JSONL、NTQQ 明文 SQLite/Protobuf fixture、官方事件导出覆盖审计和加密库拒绝。测试不会定位或读取真实聊天数据库。
 
 ## 技术栈
 

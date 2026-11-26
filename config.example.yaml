@@ -6,13 +6,15 @@ timezone: Asia/Shanghai
 week_start: monday            # 周报从周几开始
 
 source:
-  type: decrypted_dir         # decrypted_dir | json | qq_jsonl | qq_nt
+  type: decrypted_dir         # decrypted_dir | json | qq_jsonl | qq_nt | qq_official_events
   # 微信：WeinanHu/wechat-decrypt 生成的明文镜像目录（见 docs/setup-windows.md）
   # QQ JSONL：用户导出/脱敏文件；QQ NT：已解密明文 nt_msg.db（不接受加密原库）
+  # qq_official_events：已导出的官方网关事件 JSON/JSONL；不联网、不代表实时全量覆盖
   path: "D:/wechat-decrypt/decrypted"
   account: ""                 # 微信镜像下有多个账号时填账号目录名片段
   paths: {}                   # 微信可显式指定：{contact: ..., session: ..., message_dir: ...}
   group_info_path: ""         # QQ NT 可选：已解密 group_info.db，提供群名和成员数
+  qq_bot_app_id: ""            # qq_official_events 可选：导出对应的 bot AppID（不是密钥）
 
 refresh:
   # 生成报告前刷新明文镜像的命令（refresh 子命令调用）
