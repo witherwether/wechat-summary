@@ -1,0 +1,9 @@
+{"record":"chat","id":"qg-demo","name":"合成情报群","kind":"group","member_count":3}
+{"record":"member","chat_id":"qg-demo","username":"qq-owner","nick_name":"fortuna"}
+{"record":"member","chat_id":"qg-demo","username":"qq-alice","nick_name":"Alice","group_nick":"阿梨"}
+{"record":"member","chat_id":"qg-demo","username":"qq-bob","nick_name":"Bob"}
+{"record":"message","id":"qqm-001","chat_id":"qg-demo","sender_id":"qq-alice","timestamp":"2026-11-26T09:00:00+08:00","message_type":"text","text":"@fortuna 请今天确认发布窗口","extra":{"addressed_to_owner":true}}
+{"record":"message","id":"qqm-002","chat_id":"qg-demo","sender_id":"qq-bob","timestamp":"2026-11-26T09:05:00+08:00","message_type":"text","text":"周五团建吃什么？"}
+{"record":"message","id":"qqm-003","chat_id":"qg-demo","sender_id":"qq-alice","timestamp":"2026-11-26T09:10:00+08:00","message_type":"text","text":"不紧急，不用马上处理"}
+{"record":"chat","id":"qd-demo","name":"合成私聊","kind":"private","member_count":2}
+{"record":"message","id":"qqm-004","chat_id":"qd-demo","chat_kind":"private","sender_id":"qq-alice","sender_name":"阿梨","timestamp":"2026-11-26T10:00:00+08:00","message_type":"text","text":"有空时看下方案"}

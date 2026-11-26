@@ -10,4 +10,20 @@ venv/
 group-daily.json
 group-names.json
 output/
+out/
 reports/
+demo-mirror/
+tests/_tmp/
+
+# Never commit real chat databases, snapshots, decrypted mirrors or credentials.
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+decrypted/
+plain/
+key_windows.txt
+key_map.json
+rkey.json
+config.yaml

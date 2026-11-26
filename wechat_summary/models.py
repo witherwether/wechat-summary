@@ -44,6 +44,8 @@ class Chat:
     remark: str = ""
     member_count: int | None = None
     last_time: datetime | None = None
+    platform: str = "wechat"
+    kind: str = "group"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -52,6 +54,8 @@ class Chat:
             "remark": self.remark,
             "member_count": self.member_count,
             "last_time": self.last_time.isoformat(timespec="seconds") if self.last_time else None,
+            "platform": self.platform,
+            "kind": self.kind,
         }
 
 

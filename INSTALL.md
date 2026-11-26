@@ -34,4 +34,4 @@ irm https://raw.githubusercontent.com/Andrew-liu/wechat-summary/main/install.ps1
 ## 边界
 
 - 安装脚本不碰微信、不取钥、不读聊天记录；技能目录里不存任何用户数据（配置在 `~/.wechat-report/config.yaml`，报告默认在 `~/Documents/wechat-summary`）。
-- 目前只支持 Windows 上的微信 4.x 桌面版。
+- 上述自动 `setup / refresh` 只支持 Windows 上的微信 4.x 桌面版。本改造版的 QQ JSONL 和 NTQQ 明文副本只读入口不经过该安装/取钥流程，且不含 QQ 取钥或解密；见 `docs/qq-support.md`。

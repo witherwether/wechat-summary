@@ -25,9 +25,11 @@ DEFAULTS: dict[str, Any] = {
         "path": "",
         "account": "",
         "paths": {},
+        "group_info_path": "",
     },
     "refresh": {"command": "", "cwd": "", "timeout_seconds": 1800},
     "me": {"ids": [], "names": []},
+    "intelligence": {"trusted_contact_ids": []},
     "group_sets": {},
     "output": {
         "root": "~/Documents/wechat-summary",
@@ -278,6 +280,15 @@ def _normalize(config: dict[str, Any]) -> None:
         elif isinstance(value, str):
             me[key] = [value]
     config["me"] = me
+    intelligence = config.get("intelligence") or {}
+    trusted = intelligence.get("trusted_contact_ids")
+    if trusted is None:
+        intelligence["trusted_contact_ids"] = []
+    elif isinstance(trusted, str):
+        intelligence["trusted_contact_ids"] = [trusted]
+    elif not isinstance(trusted, list):
+        raise WSError("config_invalid", "intelligence.trusted_contact_ids 必须是列表")
+    config["intelligence"] = intelligence
     render = config.get("render") or {}
     for key in ("themes", "formats"):
         value = render.get(key)

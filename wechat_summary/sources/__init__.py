@@ -15,6 +15,9 @@ def open_source(
     *,
     source_dir: str | None = None,
     source_json: str | None = None,
+    source_qq_jsonl: str | None = None,
+    source_qq_nt: str | None = None,
+    group_info: str | None = None,
     account: str | None = None,
 ) -> Source:
     """按配置（命令行参数优先）打开数据源。"""
@@ -27,6 +30,14 @@ def open_source(
         from .json_source import JsonSource
 
         return JsonSource(source_json, tz=tz, me=me)
+    if source_qq_jsonl:
+        from .qq_jsonl import QqJsonlSource
+
+        return QqJsonlSource(source_qq_jsonl, tz=tz, me=me)
+    if source_qq_nt:
+        from .qq_nt import QqNtSource
+
+        return QqNtSource(source_qq_nt, tz=tz, me=me, group_info_path=group_info)
     if source_dir:
         from .decrypted_dir import DecryptedDirSource
 
@@ -38,6 +49,18 @@ def open_source(
         if not src.get("path"):
             raise WSError("source_not_configured", "source.type=json 但未填写 source.path")
         return JsonSource(src["path"], tz=tz, me=me)
+    if kind == "qq_jsonl":
+        from .qq_jsonl import QqJsonlSource
+
+        if not src.get("path"):
+            raise WSError("source_not_configured", "source.type=qq_jsonl 但未填写 source.path")
+        return QqJsonlSource(src["path"], tz=tz, me=me)
+    if kind == "qq_nt":
+        from .qq_nt import QqNtSource
+
+        if not src.get("path"):
+            raise WSError("source_not_configured", "source.type=qq_nt 但未填写明文副本 source.path")
+        return QqNtSource(src["path"], tz=tz, me=me, group_info_path=src.get("group_info_path") or None)
     if kind == "decrypted_dir":
         from .decrypted_dir import DecryptedDirSource
 
@@ -50,7 +73,7 @@ def open_source(
             account=account or src.get("account") or "",
             paths=src.get("paths") or {},
         )
-    raise WSError("config_invalid", f"不支持的 source.type：{kind}（可选 decrypted_dir / json）")
+    raise WSError("config_invalid", f"不支持的 source.type：{kind}（可选 decrypted_dir / json / qq_jsonl / qq_nt）")
 
 
 __all__ = ["Source", "open_source"]

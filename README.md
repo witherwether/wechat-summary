@@ -8,7 +8,7 @@
 
 <div align="center">
 
-[![version](https://img.shields.io/badge/version-2.0.0-b8412c?style=flat-square&labelColor=2e4a62)](#) [![license](https://img.shields.io/badge/license-MIT-b8412c?style=flat-square&labelColor=2e4a62)](#协议) [![platform](https://img.shields.io/badge/platform-Windows-b8412c?style=flat-square&labelColor=2e4a62)](#安装与接入) [![tests](https://img.shields.io/badge/tests-114%20passed-b8412c?style=flat-square&labelColor=2e4a62)](#测试)<br>
+[![version](https://img.shields.io/badge/version-2.1.0-b8412c?style=flat-square&labelColor=2e4a62)](#) [![license](https://img.shields.io/badge/license-MIT-b8412c?style=flat-square&labelColor=2e4a62)](#协议) [![platform](https://img.shields.io/badge/platform-Windows-b8412c?style=flat-square&labelColor=2e4a62)](#安装与接入) [![tests](https://img.shields.io/badge/tests-125%20passed-b8412c?style=flat-square&labelColor=2e4a62)](#测试)<br>
 [![python](https://img.shields.io/badge/Python-3.10%2B-b8412c?style=flat-square&labelColor=2e4a62&logo=python&logoColor=white)](https://www.python.org/) [![stdlib](https://img.shields.io/badge/runtime-stdlib%20only-b8412c?style=flat-square&labelColor=2e4a62)](#技术栈) [![codex](https://img.shields.io/badge/Agent%20Skill-Codex%20%7C%20Claude%20Code-b8412c?style=flat-square&labelColor=2e4a62)](#作为-skill-使用) [![read-only](https://img.shields.io/badge/WeChat-read--only-b8412c?style=flat-square&labelColor=2e4a62)](#数据与隐私)
 
 </div>
@@ -23,9 +23,13 @@
 
 ## 项目介绍
 
-wechat-summary 是一个本地运行的 Agent Skill，读取本机微信 4.x 的聊天记录，按你指定的一个或多个群生成日报、周报、月报。
+wechat-summary 是一个本地运行的 Agent Skill，读取本机微信 4.x 的聊天记录，按你指定的一个或多个群生成日报、周报、月报。本改造版另外支持 QQ 用户导出/脱敏 JSONL，以及有限的 NTQQ 已解密明文群消息副本。
 
 报告输出为 Markdown 和不依赖外部资源的单文件 HTML，可选长图，提供 8 种版式风格。数据只在本机处理，脚本不调用任何大模型 API，语义部分由调用它的 Agent（Codex、Claude Code 等）自带的模型完成。
+
+> **改造副本与版权**：上游为 [Andrew-liu/wechat-summary v2.0.0](https://github.com/Andrew-liu/wechat-summary)，MIT，版权人 Andrew-liu。原 [LICENSE](LICENSE) 和完整 Git 历史保留；来源、修改和研究资料见 [UPSTREAM.md](UPSTREAM.md)。本分支不是上游官方发布。
+>
+> **QQ 不是全群监听**：QQ 支持分为离线历史副本/用户导入与官方 Bot 在线通道。本仓库不取钥、不解密、不使用个人号协议，也不让 Mingle 官方 QQ Bot 获得未 @ 群消息。支持矩阵见 [docs/qq-support.md](docs/qq-support.md)。
 
 ## 为何开发 wechat-summary
 
@@ -39,6 +43,8 @@ wechat-summary 把工作拆成三层：程序负责事实（取数、统计、�
 - 多种周期：日报、周报、月报和任意时段，时间窗左闭右开、时区显式，周报和月报先按天切片再汇总
 - 可核查：统计数字由程序计算，结论绑定消息 ID，凭空 ID、跨群引用、改写过的引文都会被拦下
 - 与我相关：按你的 wxid 和群昵称识别 @你、回复你的消息，单独成章
+- Allen 私聊情报简报：群、发言人、人物档案、群事件、证据归属和紧急度模型；每条消息进入 NOW 或 LATER，输出完整 JSON 和按会话分组的 Markdown
+- QQ 分层接入：用户导出/脱敏 JSONL 已可用；NTQQ 明文副本提供有限只读解析和合成 fixture，加密原库与未识别 schema 会明确拒绝
 - 8 种风格：报纸（默认）、暖调、涂鸦手账、终端、瑞士网格、便当仪表盘、新粗野主义、水墨国风，章节编号居中、配色各异，带目录
 - 单文件 HTML：内联 SVG 图表，无外部请求，手机和桌面都能看；长图用本机 Chrome / Edge 截取
 - 一句话接入：把一句话发给 Agent，它自己装好技能和解密工具、定位微信数据（含自定义存储位置）、解密并写好配置，只在取钥、选群、选风格、定时这几步问你
@@ -187,7 +193,8 @@ python ~/.wechat-report/skill/wechat_summary.py setup --extract-key
 | `doctor` | 检查数据源可读性、覆盖范围和配置 |
 | `refresh` | 调用外部解密命令刷新明文镜像 |
 | `list-chats` | 列出群名、ID、成员数、最近消息时间 |
-| `prepare` | 取数、统计，生成素材包 |
+| `prepare` | 取数、统计，生成素材包；支持微信、统一 JSON 和本分支的 QQ 数据源 |
+| `brief` | 生成 Allen 风格的 NOW/LATER 私聊情报简报 `brief.md` / `brief.json` |
 | `validate` | 校验语义稿，生成 `report.json` |
 | `render` | 输出 MD / HTML / PNG |
 | `previews` | 用示例数据生成 8 种风格的对比页 |
@@ -212,13 +219,29 @@ python wechat_summary.py validate --run <run_dir> --semantic examples/semantic.w
 python wechat_summary.py render --run <run_dir> --theme all --format md,html
 ```
 
+## QQ 离线体验与私聊简报
+
+不需要 QQ、密钥或真实聊天，直接使用虚构 JSONL：
+
+```bash
+python wechat_summary.py doctor --source-qq-jsonl examples/qq-neutral.jsonl
+python wechat_summary.py brief --source-qq-jsonl examples/qq-neutral.jsonl \
+  --chats "合成情报群,合成私聊" --period daily --date 2026-11-26 --out ./out/qq-brief
+```
+
+`brief.json` 完整保存每条消息的分流和证据；`brief.md` 默认最多展开 100 条 LATER。已有输出文件时拒绝覆盖。NTQQ 明文副本用法、JSONL schema、隐私风险和真实环境验证步骤见 [docs/qq-support.md](docs/qq-support.md)，分层设计见 [docs/architecture.md](docs/architecture.md)。
+
 ## 测试
 
 ```bash
+# Windows 的 Python 若缺少时区数据库，先在虚拟环境安装：
+python -m pip install tzdata
+# Python 3.10-3.13 的微信 zstd 测试还需要：
+python -m pip install zstandard
 python -m unittest discover -s tests
 ```
 
-共 114 个离线测试，覆盖消息解析、群昵称、时间窗、统计、语义稿校验、8 种主题在多种场景下的渲染、端到端流程、接入流程和定时任务（补跑、滚动窗口、修正轮与降级）。
+共 125 个离线测试，覆盖消息解析、群昵称、时间窗、统计、语义稿校验、8 种主题在多种场景下的渲染、端到端流程、接入流程、定时任务，以及 NOW/LATER、证据归属、QQ JSONL、NTQQ 明文 SQLite/Protobuf fixture 和加密库拒绝。测试不会定位或读取真实聊天数据库。
 
 ## 技术栈
 
@@ -226,7 +249,8 @@ python -m unittest discover -s tests
 | ---- | ---- |
 | 运行时 | Python 3.10+ 标准库；3.10 到 3.13 读真实库时需要 `zstandard` |
 | 取钥与解密 | 外部工具 [WeinanHu/wechat-decrypt](https://github.com/WeinanHu/wechat-decrypt)，本仓库不含解密代码 |
-| 数据 | SQLite 只读模式读取明文镜像 |
+| 数据 | SQLite 只读模式读取明文镜像；QQ JSONL / NTQQ 明文副本走同一标准化模型 |
+| 情报分流 | 确定性规则：结构性 @/回复/私聊优先，关键词中置信度；不调用 LLM、不自动做人格推断 |
 | 渲染 | 自研模板，主题 = 共享章节骨架 + 各自 `style.css`，内联 SVG 图表 |
 | 长图 | 本机 Chrome / Edge headless 截图 |
 | 调度 | Windows 任务计划程序 + `codex exec` |
@@ -238,7 +262,9 @@ python -m unittest discover -s tests
 - 本仓库不含解密、注入、Hook 或取钥代码，这部分由外部工具完成。
 - 解密产物 `decrypted/` 和密钥文件 `key_windows.txt` 都是明文敏感数据，不要提交到 git 或拷到别处。
 - 只处理你本人有权访问的数据。报告含真实聊天和联系人信息，分享前请确认符合群约定和当地法律。
-- 本项目与腾讯、微信无关。
+- QQ 明文副本、导出 JSONL 和私聊简报同样敏感；不要提交数据库、WAL、密钥、真实导出或报告。
+- 离线桌面历史库可覆盖副本中已有的未 @ 历史消息；Mingle 官方 QQ Bot 仍只有 @、回复和私聊，二者不可混淆。
+- 本项目与腾讯、微信、QQ 无关，也不代表上游 Andrew-liu 对改造能力背书。
 
 ## 项目结构
 
@@ -250,7 +276,8 @@ wechat-summary/
 ├── tests/               # 单元测试与端到端测试
 ├── examples/            # 虚构的 JSON 样例与示例语义稿
 ├── references/          # Agent 写作指南、命令参考
-├── docs/                # Windows 接入、README 图片
+├── docs/                # Windows 接入、架构、QQ 支持矩阵、README 图片
+├── UPSTREAM.md          # 上游署名、改造范围与公开研究来源
 ├── SKILL.md             # Agent Skill 入口
 ├── INSTALL.md           # 给 Agent 看的一句话接入指引
 ├── install.ps1          # 一行安装 / 更新脚本

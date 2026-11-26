@@ -140,6 +140,12 @@ def _fmt_prepare(p):
     return "\n".join(lines)
 
 
+def _fmt_brief(p):
+    c = p.get("counts", {})
+    return (f"私聊简报已生成：NOW {c.get('NOW', 0)} 条，LATER {c.get('LATER', 0)} 条\n"
+            f"- {p.get('brief_md')}\n- {p.get('brief_json')}\n请勿把私密简报收发进群。")
+
+
 def _fmt_validate(p):
     if p.get("ok"):
         lines = [f"校验通过，已生成 {len(p.get('reports', []))} 份 report.json"]

@@ -28,6 +28,9 @@ def _add_common(p: argparse.ArgumentParser) -> None:
 def _add_source(p: argparse.ArgumentParser) -> None:
     p.add_argument("--source-dir", help="临时指定解密镜像目录，覆盖配置 source.path")
     p.add_argument("--source-json", help="临时使用统一消息 JSON 作为数据源（离线/演示）")
+    p.add_argument("--source-qq-jsonl", help="使用 QQ 用户导出/脱敏 JSONL（不读取 QQ 数据库）")
+    p.add_argument("--source-qq-nt", help="只读解析 NTQQ 已解密明文副本；不取钥、不接受加密原库")
+    p.add_argument("--group-info", help="可选的 NTQQ group_info.db 明文副本，用于群名和成员数")
     p.add_argument("--account", help="镜像下有多个账号时选择其一（目录名片段）")
 
 
@@ -121,6 +124,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out-root", help="输出根目录（默认配置 output.root）")
     p.add_argument("--now", help=argparse.SUPPRESS)
 
+    p = sub.add_parser("brief", help="生成 Allen 风格的 NOW/LATER 私聊情报简报（规则分流）")
+    _add_common(p)
+    _add_source(p)
+    p.add_argument("--chats", action="append", help="群/私聊名称或 ID，可重复或逗号分隔")
+    p.add_argument("--group-set", help="配置 group_sets 中的集合名")
+    p.add_argument("--period", choices=PERIODS, default="daily")
+    p.add_argument("--date", help="周期内任一天（YYYY-MM-DD）")
+    p.add_argument("--since", help="custom 起点（含）")
+    p.add_argument("--until", help="custom 终点（不含）")
+    p.add_argument("--out", help="输出目录；目录内不得已有 brief.json/brief.md")
+    p.add_argument("--out-root", help="未指定 --out 时的输出根目录")
+    p.add_argument("--later-limit", type=int, default=100, help="Markdown 展开的 LATER 条数；JSON 始终完整保留")
+    p.add_argument("--now", help=argparse.SUPPRESS)
+
     p = sub.add_parser("validate", help="校验 Agent 写的 semantic.json 并合成 report.json")
     _add_common(p)
     p.add_argument("--run", required=True, help="prepare 生成的输出目录")
@@ -143,6 +160,9 @@ def _source_overrides(args: argparse.Namespace) -> dict[str, Any]:
     return {
         "source_dir": getattr(args, "source_dir", None),
         "source_json": getattr(args, "source_json", None),
+        "source_qq_jsonl": getattr(args, "source_qq_jsonl", None),
+        "source_qq_nt": getattr(args, "source_qq_nt", None),
+        "group_info": getattr(args, "group_info", None),
         "account": getattr(args, "account", None),
     }
 
@@ -157,10 +177,14 @@ def cmd_doctor(args, config):
 
     report["themes"] = [t["name"] for t in list_themes()]
     report["me_configured"] = bool(config["me"]["ids"] or config["me"]["names"])
-    from .config import resolve_config_path
-    from .onboarding import load_state, onboarding
+    if source.type_name in ("qq_jsonl", "qq_nt"):
+        report["onboarding"] = None
+        report["collection_notice"] = "QQ 离线输入无需微信 setup；官方 Bot 权限不因数据源适配而改变"
+    else:
+        from .config import resolve_config_path
+        from .onboarding import load_state, onboarding
 
-    report["onboarding"] = onboarding(config, load_state(resolve_config_path(args.config)), with_candidates=False)
+        report["onboarding"] = onboarding(config, load_state(resolve_config_path(args.config)), with_candidates=False)
     return report, EXIT_OK
 
 
@@ -205,6 +229,48 @@ def cmd_prepare(args, config):
         source_overrides=_source_overrides(args),
     )
     return result, EXIT_OK
+
+
+def cmd_brief(args, config):
+    from datetime import datetime
+    from pathlib import Path
+    from zoneinfo import ZoneInfo
+
+    from .intelligence import build_private_brief
+    from .intelligence.brief import write_private_brief
+    from .prepare import slugify
+    from .selection import resolve_chats
+    from .sources import open_source
+    from .window import compute_window
+
+    tz_name = config.get("timezone") or "Asia/Shanghai"
+    tz = ZoneInfo(tz_name)
+    now_dt = datetime.fromisoformat(args.now).astimezone(tz) if args.now else datetime.now(tz)
+    window = compute_window(
+        args.period, tz=tz, tz_name=tz_name, week_start=config.get("week_start", "monday"),
+        date_text=args.date, since=args.since, until=args.until, now=now_dt,
+    )
+    with open_source(config, **_source_overrides(args)) as source:
+        selected, set_label = resolve_chats(
+            source.list_chats(include_private=True), names=_csv_list(args.chats),
+            group_set=args.group_set, group_sets=config.get("group_sets") or {},
+        )
+        messages = [m for chat in selected for m in source.messages(chat, window.since, window.until)]
+        diagnosis = source.doctor()
+        latest = source.latest_time()
+    warnings = list(diagnosis.get("warnings") or [])
+    if not (config["me"]["ids"] or config["me"]["names"]):
+        warnings.append("未配置负责人 me.ids/me.names；只能依赖显式元数据和私聊识别 NOW")
+    if latest and latest < window.until and (window.until - latest).total_seconds() > 3600:
+        warnings.append(f"数据源最新消息时间为 {latest:%Y-%m-%d %H:%M}，早于简报结束时间，可能不完整")
+    brief = build_private_brief(config, chats=selected, messages=messages, window=window,
+                                generated_at=now_dt, warnings=warnings)
+    if args.out:
+        out_dir = Path(args.out).expanduser()
+    else:
+        root = Path(args.out_root or config["output"]["root"]).expanduser()
+        out_dir = root / "intelligence" / f"{window.slug()}_{slugify(set_label)}_{now_dt:%H%M%S}"
+    return write_private_brief(brief, out_dir, later_limit=max(0, args.later_limit)), EXIT_OK
 
 
 def cmd_validate(args, config):
@@ -277,6 +343,7 @@ COMMANDS: dict[str, Callable] = {
     "refresh": cmd_refresh,
     "list-chats": cmd_list_chats,
     "prepare": cmd_prepare,
+    "brief": cmd_brief,
     "validate": cmd_validate,
     "render": cmd_render,
     "list-themes": cmd_list_themes,

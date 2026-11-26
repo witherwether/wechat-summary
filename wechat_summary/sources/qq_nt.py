@@ -1,0 +1,419 @@
+"""NTQQ 已解密明文 SQLite 副本的只读、有限适配器。
+
+支持公开资料记录的 group_msg_table 数字列和 40800 Protobuf 的常见消息段。
+不包含取钥、SQLCipher 解密、进程访问、协议端或官方 Bot 能力。字段不符时拒绝解析。
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+from ..errors import WSError
+from ..models import Chat, Member, Message
+from ..parsing import URL_RE
+from .base import Source
+
+SQLITE_MAGIC = b"SQLite format 3\x00"
+REQUIRED_COLUMNS = frozenset({"40001", "40003", "40020", "40021", "40050", "40800"})
+OPTIONAL_COLUMNS = ("40013", "40033", "40090", "40093", "40011", "40012", "40850", "40100")
+
+
+def _connect_ro(path: Path) -> sqlite3.Connection:
+    con = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA query_only = ON")
+    return con
+
+
+def _check_plain_sqlite(path: Path) -> None:
+    if not path.is_file():
+        raise WSError("source_not_found", f"NTQQ 明文副本不存在：{path}")
+    try:
+        with path.open("rb") as fh:
+            magic = fh.read(16)
+    except OSError as exc:
+        raise WSError("database_unreadable", f"无法读取 NTQQ 副本：{exc}") from exc
+    if magic != SQLITE_MAGIC:
+        raise WSError(
+            "database_unreadable",
+            "NTQQ 输入不是明文 SQLite；本适配器不取钥、不解密，请提供有权处理的已解密副本",
+            hint="不要把原始 nt_msg.db 当作明文输入；真实解密与版本验证步骤见 docs/qq-support.md。",
+        )
+
+
+# ---------------------------------------------------------------- 最小 Protobuf wire 解码
+def _varint(data: bytes, offset: int) -> tuple[int, int]:
+    value = 0
+    for shift in range(0, 70, 7):
+        if offset >= len(data):
+            raise ValueError("truncated varint")
+        byte = data[offset]
+        offset += 1
+        value |= (byte & 0x7F) << shift
+        if byte < 0x80:
+            return value, offset
+    raise ValueError("varint too long")
+
+
+def pb_fields(data: bytes) -> Iterator[tuple[int, int, Any]]:
+    """产生 (field_number, wire_type, value)；只接受标准 wire type 0/1/2/5。"""
+    offset = 0
+    count = 0
+    while offset < len(data):
+        count += 1
+        if count > 100_000:
+            raise ValueError("too many protobuf fields")
+        key, offset = _varint(data, offset)
+        number, wire = key >> 3, key & 7
+        if not number:
+            raise ValueError("invalid protobuf field")
+        if wire == 0:
+            value, offset = _varint(data, offset)
+        elif wire == 1:
+            if offset + 8 > len(data):
+                raise ValueError("truncated fixed64")
+            value, offset = data[offset:offset + 8], offset + 8
+        elif wire == 2:
+            size, offset = _varint(data, offset)
+            if size < 0 or offset + size > len(data):
+                raise ValueError("truncated bytes")
+            value, offset = data[offset:offset + size], offset + size
+        elif wire == 5:
+            if offset + 4 > len(data):
+                raise ValueError("truncated fixed32")
+            value, offset = data[offset:offset + 4], offset + 4
+        else:
+            raise ValueError(f"unsupported protobuf wire type {wire}")
+        yield number, wire, value
+
+
+def _field_map(data: bytes) -> dict[int, list[Any]]:
+    result: dict[int, list[Any]] = {}
+    for number, _wire, value in pb_fields(data):
+        result.setdefault(number, []).append(value)
+    return result
+
+
+def _text(values: list[Any] | None) -> str:
+    if not values:
+        return ""
+    value = values[0]
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace").strip()
+    return ""
+
+
+def _int(values: list[Any] | None) -> int:
+    return values[0] if values and isinstance(values[0], int) else 0
+
+
+def parse_qq_body(body: Any) -> tuple[str, str, dict[str, Any]]:
+    """解析常见 40800 消息段；畸形载荷降级为 unknown，不猜正文。"""
+    if not isinstance(body, (bytes, bytearray, memoryview)) or not body:
+        return "unknown", "[无正文]", {}
+    raw = bytes(body)
+    if len(raw) > 64 * 1024 * 1024:
+        return "unknown", "[正文过大，未解析]", {"parse_warning": "body_too_large"}
+    extra: dict[str, Any] = {}
+    parts: list[str] = []
+    kinds: list[str] = []
+    mentions: list[dict[str, Any]] = []
+    quote: dict[str, Any] = {}
+    try:
+        top = pb_fields(raw)
+        for number, wire, segment in top:
+            if number != 40800 or wire != 2:
+                continue
+            fields = _field_map(segment)
+            content_type = _int(fields.get(45002))
+            text = _text(fields.get(45101))
+            if 45300 in fields or 45301 in fields or 45302 in fields:
+                mentions.append({
+                    "uid": _text(fields.get(45301)),
+                    "qq": _int(fields.get(45302)),
+                    "is_all": _int(fields.get(45300)) == 2,
+                    "name": text.lstrip("@"),
+                })
+            if content_type == 7 or 47413 in fields or 47402 in fields:
+                quote = {
+                    "seq": _int(fields.get(47402)),
+                    "sender_id": _text(fields.get(47403)),
+                    "text": _text(fields.get(47413)),
+                }
+                if not text:
+                    kinds.append("quote")
+                    continue
+            if content_type == 8:
+                text = _text(fields.get(80900)) or text
+            elif content_type in (2, 3, 4, 5, 6):
+                filename = _text(fields.get(45402)) + _text(fields.get(45419))
+                if filename:
+                    text = filename
+            kind = {
+                1: "text", 2: "image", 3: "file", 4: "voice", 5: "video",
+                6: "emoji", 7: "quote", 8: "system", 10: "link", 16: "forward",
+            }.get(content_type, "text" if text else "unknown")
+            if kind == "file" and re.search(r"\.(mp4|mov|mkv|avi|wmv|flv|m4v)$", text, re.I):
+                kind = "video"
+            if text:
+                parts.append(text)
+            kinds.append(kind)
+    except (ValueError, TypeError) as exc:
+        return "unknown", "[无法解析的 QQ 消息]", {"parse_warning": str(exc)[:120]}
+
+    if quote:
+        extra["quote"] = quote
+    if mentions:
+        extra["mentions"] = mentions
+    unique_kinds = list(dict.fromkeys(kinds))
+    if unique_kinds:
+        extra["contains_types"] = unique_kinds
+    if quote and parts:
+        mtype = "quote"
+    elif "text" in kinds:
+        mtype = "text"
+    else:
+        priority = ("link", "forward", "file", "video", "image", "voice", "emoji", "system", "quote")
+        mtype = next((k for k in priority if k in kinds), "unknown")
+    text = " | ".join(parts).strip()
+    placeholders = {
+        "image": "[图片]", "voice": "[语音]", "video": "[视频]", "emoji": "[表情]",
+        "file": "[文件]", "forward": "[合并转发]", "link": "[链接]", "quote": "[引用回复]",
+        "system": "[系统消息]", "unknown": "[未识别 QQ 消息]",
+    }
+    if not text:
+        text = placeholders[mtype]
+    elif mtype in ("image", "voice", "video", "emoji", "file", "forward", "link"):
+        text = placeholders[mtype] + " " + text
+    if mtype == "link":
+        urls = URL_RE.findall(text)
+        if urls:
+            extra["url"] = urls[0]
+    if mtype in ("text", "quote"):
+        urls = URL_RE.findall(text)
+        if urls:
+            extra["urls"] = urls
+    return mtype, text, extra
+
+
+class QqNtSource(Source):
+    """只支持群消息主表；真实版本必须先在脱敏合成样本上复核字段。"""
+
+    type_name = "qq_nt"
+    platform = "qq"
+
+    def __init__(self, path: str, *, tz, me=None, group_info_path: str | None = None):
+        super().__init__(tz=tz, me=me)
+        self.path = Path(path).expanduser()
+        _check_plain_sqlite(self.path)
+        self._con = _connect_ro(self.path)
+        self._group_info_path = Path(group_info_path).expanduser() if group_info_path else None
+        self._group_info: sqlite3.Connection | None = None
+        if self._group_info_path:
+            _check_plain_sqlite(self._group_info_path)
+            self._group_info = _connect_ro(self._group_info_path)
+        self._columns = self._table_columns(self._con, "group_msg_table")
+        missing = REQUIRED_COLUMNS - self._columns
+        if missing:
+            self.close()
+            raise WSError(
+                "schema_unrecognized",
+                "NTQQ group_msg_table 字段与已验证结构不符，已停止解析",
+                hint="不要猜列含义；先为新 QQ 版本建立脱敏 fixture 并更新字段映射。",
+                details={"missing_columns": sorted(missing)},
+            )
+        self._select_columns = [c for c in OPTIONAL_COLUMNS if c in self._columns]
+        self._chats_cache: list[Chat] | None = None
+        self._members_cache: dict[str, dict[str, Member]] = {}
+        self._group_names: dict[str, str] | None = None
+
+    def close(self) -> None:
+        for con in (self._con, self._group_info):
+            if con is not None:
+                con.close()
+        self._group_info = None
+
+    @staticmethod
+    def _table_columns(con: sqlite3.Connection, table: str) -> set[str]:
+        try:
+            return {str(row[1]) for row in con.execute(f'PRAGMA table_info("{table}")')}
+        except sqlite3.Error as exc:
+            raise WSError("database_unreadable", f"无法检查 NTQQ 表结构：{exc}") from exc
+
+    @staticmethod
+    def _group_code(value: Any) -> str:
+        return str(value or "").strip()
+
+    @staticmethod
+    def _chat_id(group_code: str) -> str:
+        return f"qq-group:{group_code}"
+
+    def _load_group_names(self) -> dict[str, str]:
+        if self._group_names is not None:
+            return self._group_names
+        names: dict[str, str] = {}
+        if self._group_info:
+            for table in ("group_list", "group_detail_info_ver1"):
+                cols = self._table_columns(self._group_info, table)
+                if {"60001", "60007"} <= cols:
+                    for row in self._group_info.execute(f'SELECT "60001", "60007" FROM "{table}"'):
+                        code, name = self._group_code(row[0]), str(row[1] or "").strip()
+                        if code and name:
+                            names[code] = name
+        self._group_names = names
+        return names
+
+    def list_chats(self, include_private: bool = False) -> list[Chat]:
+        if self._chats_cache is not None:
+            return list(self._chats_cache)
+        names = self._load_group_names()
+        chats: list[Chat] = []
+        sql = 'SELECT "40021", MAX("40050") FROM group_msg_table GROUP BY "40021"'
+        for row in self._con.execute(sql):
+            code = self._group_code(row[0])
+            if not code:
+                continue
+            ts = int(row[1] or 0)
+            chats.append(Chat(
+                id=self._chat_id(code),
+                name=names.get(code) or f"QQ群 {code}",
+                member_count=self._member_count(code),
+                last_time=datetime.fromtimestamp(ts, timezone.utc).astimezone(self.tz) if ts else None,
+                platform="qq",
+                kind="group",
+            ))
+        chats.sort(key=lambda c: c.id)
+        self._chats_cache = chats
+        return list(chats)
+
+    def _member_count(self, code: str) -> int | None:
+        if not self._group_info:
+            return None
+        cols = self._table_columns(self._group_info, "group_member3")
+        if "60001" not in cols:
+            return None
+        row = self._group_info.execute('SELECT COUNT(*) FROM group_member3 WHERE "60001" = ?', (code,)).fetchone()
+        return int(row[0]) if row else None
+
+    @staticmethod
+    def _where_chat(chat: Chat) -> str:
+        return chat.id.removeprefix("qq-group:")
+
+    def members(self, chat_id: str) -> dict[str, Member]:
+        if chat_id in self._members_cache:
+            return self._members_cache[chat_id]
+        code = self._where_chat(Chat(chat_id, ""))
+        optional = [c for c in ("40033", "40090", "40093") if c in self._columns]
+        columns = ", ".join(f'"{c}"' for c in ("40020", *optional))
+        result: dict[str, Member] = {}
+        sql = f'SELECT {columns} FROM group_msg_table WHERE "40021" = ? ORDER BY "40050", "40001"'
+        for row in self._con.execute(sql, (code,)):
+            values = dict(row)
+            uid = str(values.get("40020") or "").strip()
+            qq = str(values.get("40033") or "").strip()
+            sender = uid or qq
+            if not sender:
+                continue
+            card = str(values.get("40090") or "").strip()
+            nick = str(values.get("40093") or "").strip()
+            result[sender] = Member(sender, nick_name=nick, alias=qq, group_nick=card)
+        self._members_cache[chat_id] = result
+        return result
+
+    def messages(self, chat: Chat, since: datetime, until: datetime) -> list[Message]:
+        code = self._where_chat(chat)
+        members = self.members(chat.id)
+        columns = ["40001", "40003", "40020", "40021", "40050", "40800", *self._select_columns]
+        selected = ", ".join(f'"{c}"' for c in columns)
+        sql = (
+            f'SELECT {selected} FROM group_msg_table WHERE "40021" = ? '
+            'AND "40050" >= ? AND "40050" < ? ORDER BY "40050", "40003", "40001"'
+        )
+        result: list[Message] = []
+        for row in self._con.execute(sql, (code, int(since.timestamp()), int(until.timestamp()))):
+            values = dict(row)
+            uid = str(values.get("40020") or "").strip()
+            qq = str(values.get("40033") or "").strip()
+            sender_id = uid or qq or "unknown"
+            member = members.get(sender_id)
+            card = str(values.get("40090") or "").strip()
+            nick = str(values.get("40093") or "").strip()
+            sender_name = card or nick or (member.display() if member else "") or qq or uid or "未知成员"
+            mtype, text, extra = parse_qq_body(values.get("40800"))
+            extra.update({
+                "platform": "qq",
+                "collection_method": "ntqq_plaintext_copy",
+                "evidence_quality": "observed",
+                "chat_kind": "group",
+                "qq_seq": values.get("40003"),
+                "qq_msg_type": values.get("40011"),
+                "qq_subtype": values.get("40012"),
+                "at_flag": values.get("40100"),
+            })
+            outer_reply = values.get("40850")
+            if outer_reply:
+                extra.setdefault("quote", {})["seq"] = outer_reply
+            raw_id = str(values.get("40001") or "")
+            seed = f"{chat.id}|{raw_id}|{values.get('40003')}|{values.get('40050')}"
+            msg_id = "n" + hashlib.sha1(seed.encode("utf-8")).hexdigest()[:12]
+            ts = datetime.fromtimestamp(int(values.get("40050") or 0), timezone.utc).astimezone(self.tz)
+            result.append(Message(
+                msg_id=msg_id,
+                chat_id=chat.id,
+                chat_name=chat.name,
+                sender_id=sender_id,
+                sender_name=sender_name,
+                timestamp=ts,
+                type=mtype,
+                text=text,
+                extra=extra,
+                raw_type=values.get("40011"),
+                server_id=raw_id or None,
+                is_self=self.is_me(sender_id, sender_name),
+            ))
+        # 若引用目标也在本时间窗内，补齐可验证的被回复人。
+        by_seq = {str(m.extra.get("qq_seq")): m for m in result if m.extra.get("qq_seq") is not None}
+        for message in result:
+            quote = message.extra.get("quote")
+            if quote and not quote.get("sender_id") and quote.get("seq") is not None:
+                target = by_seq.get(str(quote["seq"]))
+                if target:
+                    quote["sender_id"] = target.sender_id
+                    quote["sender_name"] = target.sender_name
+                    quote.setdefault("text", target.text[:200])
+        return result
+
+    def latest_time(self) -> datetime | None:
+        row = self._con.execute('SELECT MAX("40050") FROM group_msg_table').fetchone()
+        return datetime.fromtimestamp(int(row[0]), timezone.utc).astimezone(self.tz) if row and row[0] else None
+
+    def earliest_time(self) -> datetime | None:
+        row = self._con.execute('SELECT MIN("40050") FROM group_msg_table WHERE "40050" > 0').fetchone()
+        return datetime.fromtimestamp(int(row[0]), timezone.utc).astimezone(self.tz) if row and row[0] else None
+
+    def doctor(self) -> dict[str, Any]:
+        latest, earliest = self.latest_time(), self.earliest_time()
+        count = self._con.execute("SELECT COUNT(*) FROM group_msg_table").fetchone()[0]
+        return {
+            "ok": True,
+            "type": self.type_name,
+            "platform": "qq",
+            "collection_method": "ntqq_plaintext_copy",
+            "root": str(self.path),
+            "group_info": str(self._group_info_path) if self._group_info_path else None,
+            "groups": len(self.list_chats()),
+            "messages": count,
+            "earliest": earliest.isoformat(timespec="seconds") if earliest else None,
+            "latest": latest.isoformat(timespec="seconds") if latest else None,
+            "validated_columns": sorted(REQUIRED_COLUMNS),
+            "warnings": [
+                "仅读取已解密的明文副本；本仓库不取钥、不解密、不访问 QQ 进程",
+                "当前仅验证 group_msg_table 常见文本/媒体/引用段；私聊和全部富媒体尚未覆盖",
+                "字段按公开 9.9.27/9.9.36 资料实现；其他版本必须先做合成 fixture 复核",
+                "离线副本可能落后或缺少未同步消息；WAL 快照应由用户选择的可信工具处理",
+            ],
+        }

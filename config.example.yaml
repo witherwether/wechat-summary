@@ -6,11 +6,13 @@ timezone: Asia/Shanghai
 week_start: monday            # 周报从周几开始
 
 source:
-  type: decrypted_dir         # decrypted_dir | json
-  # WeinanHu/wechat-decrypt 生成的明文镜像目录（见 docs/setup-windows.md）
+  type: decrypted_dir         # decrypted_dir | json | qq_jsonl | qq_nt
+  # 微信：WeinanHu/wechat-decrypt 生成的明文镜像目录（见 docs/setup-windows.md）
+  # QQ JSONL：用户导出/脱敏文件；QQ NT：已解密明文 nt_msg.db（不接受加密原库）
   path: "D:/wechat-decrypt/decrypted"
-  account: ""                 # 镜像下有多个账号时填账号目录名片段
-  paths: {}                   # 可显式指定：{contact: ..., session: ..., message_dir: ...}
+  account: ""                 # 微信镜像下有多个账号时填账号目录名片段
+  paths: {}                   # 微信可显式指定：{contact: ..., session: ..., message_dir: ...}
+  group_info_path: ""         # QQ NT 可选：已解密 group_info.db，提供群名和成员数
 
 refresh:
   # 生成报告前刷新明文镜像的命令（refresh 子命令调用）
@@ -19,8 +21,11 @@ refresh:
   timeout_seconds: 1800
 
 me:
-  ids: []                     # 你的 wxid，用于识别“与我相关”
+  ids: []                     # 你的 wxid / QQ UID，用于识别“与我相关”和 NOW 分流
   names: ["我的群昵称"]
+
+intelligence:
+  trusted_contact_ids: []     # 可选：受信任联系人 ID；其明确请求可进入 NOW（仍需复核）
 
 group_sets:
   ai-groups:

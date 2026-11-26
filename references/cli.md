@@ -20,10 +20,11 @@
 | `previews` | 用内置示例数据渲染全部主题，生成 `gallery.html` 供用户挑风格 | `--out` `--png` |
 | `schedule add` | 注册 Windows 计划任务（任务计划程序 `\wechat-summary\` 目录） | `--name` `--group-set`/`--chats` `--period daily|weekly|monthly` `--time HH:MM` `--weekday` `--monthday 1..28` `--mode` `--runner codex|claude|stats` `--theme` `--format` `--dry-run` |
 | `schedule list` / `remove` / `run` | 查看（含下次运行、上次结果、已覆盖到的时间）、删除、立即执行（自动补出错过的周期，已出过的跳过） | `--name`；`run` 另有 `--force`（重出最新一期）`--dry-run` |
-| `doctor` | 数据源可读性、布局、覆盖范围、配置摘要（密钥脱敏）、接入进度 `onboarding` | `--source-dir` / `--source-json` / `--account` |
+| `doctor` | 数据源可读性、布局、覆盖范围、配置摘要（密钥脱敏）、接入进度 `onboarding` | `--source-dir` / `--source-json` / `--source-qq-jsonl` / `--source-qq-nt` / `--group-info` / `--account` |
 | `refresh` | 执行配置中的外部解密命令刷新镜像 | — |
 | `list-chats` | 列群：名称、ID、成员数、最近消息时间 | `--filter` `--limit` `--all-chats` |
 | `prepare` | 取数、统计、生成素材包 | `--chats` `--group-set` `--period` `--date` `--since` `--until` `--mode` `--out-root` |
+| `brief` | 生成 NOW/LATER 私聊情报简报；所有消息完整写入 JSON，Markdown 可限制 LATER 展开数 | `--chats` `--group-set` `--period` `--date` `--since` `--until` `--out` / `--out-root` `--later-limit` |
 | `validate` | 校验 semantic.json，生成 report.json | `--run` `--semantic` |
 | `render` | 渲染 MD / HTML / PNG | `--run` `--theme` `--format` `--stats-only` |
 | `list-themes` | 列出可用主题 | — |
@@ -70,8 +71,10 @@
 |---|---|
 | `decrypted_dir` | 外部工具生成的明文 SQLite 镜像。自动识别 WeinanHu 布局（`<wxid>/db_storage/{contact,session,message}/`）和平铺布局（`contact.db` 与 `message_N.db` 同目录）；也可用 `source.paths` 显式指定 `contact` / `session` / `message_dir` 或 `messages` 列表 |
 | `json` | 统一消息 JSON，见 `examples/group-messages.json`；可用 `python -m wechat_summary.export_json` 从任意数据源导出 |
+| `qq_jsonl` | 用户导出/脱敏 QQ 中立 JSONL，支持群和私聊；格式见 `docs/qq-support.md` 和 `examples/qq-neutral.jsonl` |
+| `qq_nt` | NTQQ **已解密明文**副本，`source.path` 指向 `nt_msg.db`，可选 `source.group_info_path`；只支持有限群消息，不含取钥/解密 |
 
-所有数据库都以 SQLite `mode=ro` 打开并设置 `PRAGMA query_only`。
+命令行可分别用 `--source-qq-jsonl PATH`、`--source-qq-nt PATH` 和 `--group-info PATH` 临时覆盖配置。所有数据库都以 SQLite `mode=ro` 打开并设置 `PRAGMA query_only`。QQ 原始加密库和未识别字段会被拒绝，真实版本验证与官方 Bot 权限边界见 `docs/qq-support.md`。
 
 ## 新增主题
 
