@@ -13,19 +13,28 @@
 ``(source_kind, group, platform_id)`` 去重并记入 ``dropped``；同文不同主键
 标 ``possible_duplicate`` 并保留。输出永远是 ``source_kind=relay/export``、
 ``confidence=reported``；没有显式 @ 负责人标记时 addressee=none。
+
+``--from-ocr`` 是同一入口的严格文本模式（只解析文本行，不做图像识别）：
+
+  ``群名 | 发言人 | 时间 | 正文 [ | id=消息ID uid=成员ID to=@负责人]``
+
+时间栏允许留空（两个竖线相邻），此时 ``sent_at=null`` 并记
+``sent_time_unknown`` 缺口；截图/采集时钟永远不写进 ``sent_at``。发言人不能
+留空：不猜身份。@ 只认显式 ``to=`` 或与负责人昵称完全一致的 token；OCR
+认错的 @ 标 ``addressee_ocr_degraded`` 并把 addressee 降为 none。
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 from .errors import WSError
-from .intelligence.coverage import merge_messages
+from .intelligence.coverage import gap_for_window, merge_messages
 from .intelligence.evidence import to_coverage_message
 from .models import Message
 
@@ -37,6 +46,8 @@ HEADER_RE = re.compile(rf"^\s*{TS}\s+(.+?)(?:[（(](\d+)[）)])?\s*$")
 BAD_CLAIM_RE = re.compile(
     r"source_kind\s*=\s*(?:live_full|live_at)|confidence\s*=\s*heard|live_full|亲耳听到", re.I,
 )
+OCR_AT_RE = re.compile(r"[@＠]([^\s|]+)")
+OCR_AT_TRAIL = "，。！？：；、,.!?:;)）】]”’\""
 
 
 @dataclass
@@ -45,10 +56,16 @@ class ParsedLine:
     group: str
     sender: str
     sender_id: str
-    sent_at: str
+    sent_at: str | None
     text: str
     platform_id: str
     addressee_hint: str = ""
+    addressee_explicit: bool = False
+    addressee_degraded: bool = False
+
+    @property
+    def sent_time_unknown(self) -> bool:
+        return self.sent_at is None
 
     @property
     def key_source(self) -> str:
@@ -63,6 +80,7 @@ class RelayResult:
     duplicates: list[dict[str, Any]] = field(default_factory=list)
     dropped: list[dict[str, Any]] = field(default_factory=list)
     groups: list[dict[str, Any]] = field(default_factory=list)
+    gaps: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self, *, out: str | None = None, source_kind: str = "relay") -> dict[str, Any]:
         return {
@@ -78,8 +96,13 @@ class RelayResult:
                 "possible_duplicates": len(self.duplicates),
                 "dropped_duplicates": len(self.dropped),
                 "groups": len(self.groups),
+                "sent_time_unknown_lines": sum(
+                    int(g.get("count", 0)) or 0
+                    for g in self.gaps if g.get("reason") == "sent_time_unknown"
+                ),
             },
             "groups": list(self.groups),
+            "gaps": list(self.gaps),
             "rejected": list(self.rejected),
             "possible_duplicates": list(self.duplicates),
             "dropped": list(self.dropped),
@@ -88,6 +111,8 @@ class RelayResult:
                 "只使用显式粘贴/导出的文本；数据标 reported/转述，不代表实时全群监听。",
                 "无法解析的行逐行列在 rejected，未静默丢弃；重复粘贴按主键去重并记入 dropped。",
                 "addressee 没有显式 @ 负责人标记就是 none，不从正文猜人。",
+                "时间栏留空只在 --from-ocr 下接受：sent_at=null、记 sent_time_unknown 缺口；截图/采集时钟只作归档坐标，绝不冒充 sent_at。",
+                "OCR 的 @ 只认 to= 或与负责人昵称完全一致的 token；认错的标 addressee_ocr_degraded 并降级为 none。",
                 "导出/转贴的频率就是覆盖上限：没贴进来的消息一律不在数据里，缺口无法靠本命令补齐。",
             ],
             "not_a_live_feed": True,
@@ -125,11 +150,37 @@ def _meta(extras: Sequence[str]) -> tuple[str | None, str | None, str]:
     )
 
 
-def parse_paste(text: str, *, default_chat: str = "", tz: tzinfo) -> tuple[list[ParsedLine], list[dict[str, Any]]]:
+def _explicit_to(extras: Sequence[str]) -> str:
+    """to= 是人工/上游显式写的负责人标记，OCR 模式下优先于正文里的 @。"""
+    match = re.search(r"\bto\s*=\s*(@?\S+)", " ".join(extras), re.I)
+    return match.group(1).lstrip("@＠") if match else ""
+
+
+def _ocr_addressee(body: str, owner: set[str]) -> tuple[str, bool]:
+    """OCR 正文里的 @ 不可靠：只有与负责人昵称完全一致才算数。
+
+    返回 (hint, degraded)。degraded=True 表示看到了 @ 形状但没能安全解析，
+    调用方必须把它记下来，而不是悄悄当作 addressee=none。
+    """
+    tokens = OCR_AT_RE.findall(body)
+    if not tokens:
+        return "", False
+    for raw in tokens:
+        cleaned = raw.strip(OCR_AT_TRAIL)
+        if cleaned in owner:
+            return cleaned, False
+    return "", True
+
+
+def parse_paste(
+    text: str, *, default_chat: str = "", tz: tzinfo,
+    ocr_mode: bool = False, owner_names: Iterable[str] = (),
+) -> tuple[list[ParsedLine], list[dict[str, Any]]]:
     """解析文本；返回 (可导入行, 拒绝行含行号与原因)。"""
     parsed: list[ParsedLine] = []
     rejected: list[dict[str, Any]] = []
     pending: dict[str, Any] | None = None
+    owner = {str(n).strip() for n in owner_names if str(n).strip()}
 
     def reject(line_no: int, raw: str, reason: str) -> None:
         rejected.append({"line_no": line_no, "reason": reason, "raw": raw[:200]})
@@ -161,18 +212,40 @@ def parse_paste(text: str, *, default_chat: str = "", tz: tzinfo) -> tuple[list[
             flush_pending(line_no)
             group, sender, stamp, body = (p.strip() for p in parts[:4])
             msg_id, uid, hint = _meta(parts[4:])
-            if not hint:
-                found = re.search(r"@([^\s|]+)", body)
-                hint = found.group(1) if found else ""
+            explicit = False
+            degraded = False
+            if ocr_mode:
+                # OCR 只产出文本行：缺群名可用 --chat 补，缺发言人绝不猜，时间栏留空表示未知。
+                if not group:
+                    group = (default_chat or "").strip()
+                    if not group:
+                        reject(line_no, raw, "OCR 行缺群名：不猜群名，请用 --chat 指定")
+                        continue
+                if not sender:
+                    reject(line_no, raw, "OCR 行缺发言人：不猜身份，请人工补全或显式给 uid=")
+                    continue
+                if not body:
+                    reject(line_no, raw, "OCR 行正文为空")
+                    continue
+                explicit_hint = _explicit_to(parts[4:])
+                if explicit_hint:
+                    hint, explicit, degraded = explicit_hint, True, False
+                else:
+                    hint, degraded = _ocr_addressee(body, owner)
+            else:
+                if not hint:
+                    found = re.search(r"@([^\s|]+)", body)
+                    hint = found.group(1) if found else ""
             if not group or not sender or not body:
                 reject(line_no, raw, "极简行需要群名|发言人|时间|正文，字段不能为空")
                 continue
-            sent_at = _parse_time(stamp, tz)
-            if sent_at is None:
-                reject(line_no, raw, "时间无法解析")
+            sent_at = None if (ocr_mode and not stamp) else _parse_time(stamp, tz)
+            if sent_at is None and not (ocr_mode and not stamp):
+                reject(line_no, raw, "时间无法解析；OCR 时间缺失请留空，不要填截图时间")
                 continue
             parsed.append(_make_line(
                 line_no, group, sender, uid, sent_at, body, uid, msg_id, hint,
+                addressee_explicit=explicit, addressee_degraded=degraded,
             ))
             continue
         inline = INLINE_RE.match(line)
@@ -219,16 +292,18 @@ def parse_paste(text: str, *, default_chat: str = "", tz: tzinfo) -> tuple[list[
 
 
 def _make_line(
-    line_no: int, group: str, sender: str, uid: str, sent_at: str, text: str,
+    line_no: int, group: str, sender: str, uid: str, sent_at: str | None, text: str,
     uid_for_id: str, msg_id: str | None, hint: str,
+    *, addressee_explicit: bool = False, addressee_degraded: bool = False,
 ) -> ParsedLine:
     sender_id = str(uid or uid_for_id or "").strip() or _stable_id(f"{group}|{sender}", "u-")
     platform_id = str(msg_id or "").strip() or _stable_id(
-        f"{group}|{sender_id}|{sent_at}|{text[:80]}", "r-",
+        f"{group}|{sender_id}|{sent_at or 'undated'}|{text[:80]}", "r-",
     )
     return ParsedLine(
         line_no=line_no, group=group, sender=sender, sender_id=sender_id,
         sent_at=sent_at, text=text, platform_id=platform_id, addressee_hint=hint,
+        addressee_explicit=addressee_explicit, addressee_degraded=addressee_degraded,
     )
 
 
@@ -246,12 +321,19 @@ def build_relay(
     captured_at: str | None = None,
     owner_names: Iterable[str] = (),
     default_chat: str = "",
+    ocr_mode: bool = False,
 ) -> RelayResult:
-    """解析并生成 qq_jsonl 记录；不写文件。"""
+    """解析并生成 qq_jsonl 记录；不写文件。
+
+    ocr_mode=True 是纯文本 OCR 行的严格模式：时间栏可留空（sent_at=null +
+    sent_time_unknown 缺口），发言人不可缺，@ 按保守口径降级。
+    """
     if source_kind not in ("relay", "export"):
         raise ValueError("source_kind must be relay or export")
-    parsed, rejected = parse_paste(text, default_chat=default_chat, tz=tz)
     owner = {str(n).strip() for n in owner_names if str(n).strip()}
+    parsed, rejected = parse_paste(
+        text, default_chat=default_chat, tz=tz, ocr_mode=ocr_mode, owner_names=owner,
+    )
     # relay 是我们此刻转贴的，知道采集时钟；用户导出文件的采集时钟未知（None）。
     capture = captured_at if source_kind == "relay" else None
     if source_kind == "relay" and capture is None:
@@ -260,9 +342,17 @@ def build_relay(
     group_ids = {p.group: _stable_id(p.group, "relay-") for p in parsed}
 
     models: list[Message] = []
+    by_msg_id: dict[str, ParsedLine] = {}
     for item in parsed:
-        addressee = "me" if item.addressee_hint and item.addressee_hint in owner else "none"
+        if ocr_mode and item.addressee_explicit:
+            addressee = "me" if item.addressee_hint in owner else "other"
+        else:
+            addressee = "me" if item.addressee_hint and item.addressee_hint in owner else "none"
         gid = group_ids[item.group]
+        # 无平台时钟的行需要一个归档/排序坐标；它只能是采集时钟（relay）或本地
+        # 落盘时刻（export），并且被 sent_at=null + sent_time_unknown 明确标记，
+        # 绝不进入 sent_at 冒充消息发送时间。
+        storage_ts = item.sent_at or capture or datetime.now(tz).isoformat(timespec="seconds")
         extra: dict[str, Any] = {
             "platform": "qq",
             "collection_method": collection_method,
@@ -273,6 +363,7 @@ def build_relay(
             "platform_id": item.platform_id,
             "group": item.group,
             "sent_at": item.sent_at,
+            "sent_time_unknown": item.sent_time_unknown,
             "captured_at": capture,
             "confidence": "reported",
             "addressee": addressee,
@@ -282,13 +373,21 @@ def build_relay(
         }
         if item.addressee_hint:
             extra["addressee_hint"] = item.addressee_hint
+        if ocr_mode and item.addressee_explicit:
+            extra["addressee_explicit"] = True
+        if ocr_mode and item.addressee_degraded:
+            extra["addressee_ocr_degraded"] = True
+        if item.sent_time_unknown:
+            extra["timestamp_is_capture_not_sent"] = True
+        msg_id = f"{gid}-{item.platform_id}"
+        by_msg_id[msg_id] = item
         models.append(Message(
-            msg_id=f"{gid}-{item.platform_id}",
+            msg_id=msg_id,
             chat_id=gid,
             chat_name=item.group,
             sender_id=item.sender_id,
             sender_name=item.sender,
-            timestamp=datetime.fromisoformat(item.sent_at),
+            timestamp=datetime.fromisoformat(storage_ts),
             type="text",
             text=item.text,
             extra=extra,
@@ -310,8 +409,10 @@ def build_relay(
         for group, gid in sorted(group_ids.items(), key=lambda kv: kv[1])
     ]
     written: set[str] = set()
+    written_items: list[ParsedLine] = []
     for cov in merged.messages:
         model = by_key[(cov.source_kind, cov.group, cov.platform_id)]
+        written_items.append(by_msg_id[model.msg_id])
         if model.chat_id not in written:
             written.add(model.chat_id)
             group = next(g for g in result.groups if g["id"] == model.chat_id)
@@ -324,8 +425,21 @@ def build_relay(
         payload["record"] = "message"
         payload["chat_id"] = model.chat_id
         payload["chat_name"] = model.chat_name
-        payload["timestamp"] = model.timestamp.isoformat(timespec="seconds")
+        item = by_msg_id[model.msg_id]
+        if item.sent_time_unknown:
+            # timestamp 只对归档排序有意义；写成 null，避免下游把它当发送时间。
+            payload["timestamp"] = None
         result.records.append(payload)
+    # 只统计真正写入的行：被同主键去重丢掉的重复粘贴不能把缺口数抬高。
+    undated: dict[str, int] = {}
+    for item in written_items:
+        if item.sent_time_unknown:
+            undated[item.group] = undated.get(item.group, 0) + 1
+    for group, count in sorted(undated.items()):
+        gap = asdict(gap_for_window(group, source_kind, None, None, "sent_time_unknown"))
+        gap["reason_text"] = f"{count} 行 OCR 时间栏留空，无法放到某一天；采集时钟不冒充平台时钟"
+        gap["count"] = count
+        result.gaps.append(gap)
     result.duplicates = [
         {
             "key": list(c.key), "platform_id": c.platform_id, "source_ref": c.source_ref,

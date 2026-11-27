@@ -90,7 +90,7 @@ python -m wechat_summary ask person --name 阿梨 --source-qq-jsonl examples/qq-
 
 ## 粘贴/导出转档（`relay`）
 
-`python wechat_summary.py relay --file paste.txt --out out.jsonl [--chat 群名] [--source-kind relay|export] [--owner-name 昵称]`：从 `--file` 或 stdin 读文本，写 `qq_jsonl`；`--out` 已存在即拒绝。输出 JSON 给出 `accepted/rejected/possible_duplicates/dropped` 审计。完整示例见 `docs/qq-support.md`。
+`python wechat_summary.py relay --file paste.txt --out out.jsonl [--chat 群名] [--source-kind relay|export] [--owner-name 昵称] [--from-ocr]`：从 `--file` 或 stdin 读文本，写 `qq_jsonl`；`--out` 已存在即拒绝。输出 JSON 给出 `accepted/rejected/possible_duplicates/dropped` 审计。`--from-ocr` 是截图 OCR 文本行的严格模式：时间栏可留空（`sent_at=null` + `sent_time_unknown`）、缺发言人按行拒绝、@ 认错就降级。完整示例见 `docs/qq-support.md`，OCR 契约见 `docs/ocr-relay-contract.md`。
 
 ## 数据源
 

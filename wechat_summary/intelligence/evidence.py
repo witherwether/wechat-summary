@@ -170,12 +170,19 @@ def canonical_fields(
         extra.get("platform_id") or extra.get("raw_message_id") or message.server_id or message.msg_id
     )
     captured = extra.get("captured_at")
+    # 显式 sent_at（含显式 null）优先：OCR/转贴的行没有平台时钟时，storage 用的
+    # timestamp 只能是归档坐标，不能被这里重新包装成 sent_at。没有该键才沿用旧口径。
+    if "sent_at" in extra:
+        raw_sent = extra.get("sent_at")
+        sent_at = str(raw_sent) if raw_sent not in (None, "") else None
+    else:
+        sent_at = message.timestamp.isoformat(timespec="seconds")
     fields: dict[str, Any] = {
         "source_kind": source_kind,
         "source_ref": str(source_ref or extra.get("source_ref") or message.extra.get("collection_method") or "unknown"),
         "platform_id": platform_id,
         "group": str(extra.get("group") or message.chat_id),
-        "sent_at": message.timestamp.isoformat(timespec="seconds"),
+        "sent_at": sent_at,
         "captured_at": str(captured) if captured not in (None, "") else None,
         "confidence": confidence,
         "addressee": addressee_for(extra, owner_ids=owner_ids, owner_names=owner_names),

@@ -1,0 +1,88 @@
+# OCR → relay 文本契约
+
+适用范围：截图 OCR 侧**只产出文本行**，不实现写库、不抓屏、不另造 writer。所有入库一律经
+`python wechat_summary.py relay --from-ocr`：它只读调用方显式给的文本（stdin 或 `--file`），
+不登录、不联网、不读聊天库、不猜身份。数据固定为 `source_kind=relay|export`、
+`confidence=reported`，不代表实时全群监听。
+
+本仓库基于 Andrew-liu/wechat-summary（MIT，版权归 Andrew-liu）；以下约定是本机分支的增量。
+
+## 一、OCR 侧最小输出格式
+
+一行一条消息，UTF-8，字段用半角或全角竖线分隔，两侧空白会被去掉：
+
+```
+群名 | 发言人 | 时间 | 正文 [ | id=消息ID uid=成员ID to=@负责人]
+```
+
+示例：
+
+```
+项目群 | 阿梨 | 2026-11-27 13:20:00 | @fortuna 发布窗口定了吗 | id=evt-1 uid=u-alice
+项目群 | Bob | 2026-11-27 13:21:00 | 我今天在地铁上 | id=evt-2 uid=u-bob
+项目群 | 阿梨 |  | 时间栏没读到，留空 | id=evt-3 uid=u-alice
+```
+
+规则：
+
+1. **时间栏**取截图里消息自带的时间；没有读到就**留空**（两个竖线相邻，`|  |`），不得填截图
+   captured 时间、当前时间或任何猜测值。填了解析不了的时间按行 `rejected`。
+2. **发言人**不能留空：读不出来就写 `rejected`，不猜是谁；能从别处确认身份时显式给 `uid=`。
+3. **群名**不能留空；OCR 读不到群名时由操作者显式传 `--chat 群名` 补，否则 `rejected`。
+4. **正文**不能为空。多行正文请拆成多行、各自重复前三个字段；OCR 不应把「时间戳下一行接正文」
+   的格式喂给这个模式。
+5. `id=` 是上游消息 ID（有就给，没有就让 relay 生成稳定 ID）；`uid=` 是成员 ID，用于同名不同人。
+   `to=@昵称` 是明确的负责人标记，优先于正文里的 @。注意时间留空且没有 `id=` 时，稳定 ID
+   由「群名+发言人+正文」派生：同一群同一人两条字面相同的无时间消息无法区分，会被当作重复
+   粘贴去掉；要保留两条就给不同的 `id=`。
+6. 不能解析的行逐行进入 JSON 的 `rejected`，带 `line_no`、原因和最多 200 字原文；不会静默丢弃。
+7. 重复粘贴按既有去重键 `(source_kind, group, platform_id)`：同主键只写首条、记入 `dropped`；
+   同文不同主键标 `possible_duplicate` 保留。
+
+## 二、字段映射与降级
+
+| OCR 文本栏 | `qq_jsonl` / `Message.extra` | 语义 |
+|---|---|---|
+| 群名 | `group` / `chat_name`；`chat_id` 由群名派生 | 群名缺失只能由 `--chat` 补，不猜 |
+| 发言人 | `sender_name`；`sender_id` 取 `uid=` 或由「群名+发言人」稳定派生 | 缺发言人 → `rejected`，不造身份 |
+| 时间（非空） | `sent_at` = ISO 8601（平台时钟）；记录的 `timestamp` 同为它 | 能解析才写 |
+| 时间（留空） | `sent_at: null`、`sent_time_unknown: true`、记录的 `timestamp: null`；`captured_at` 才是 relay/采集时钟 | 缺口记 `reason=sent_time_unknown`，`messages_on_day` 跳过该行；强承诺段被 `assert_honest` 拒绝 |
+| 正文 | `text`、`content_hash` | 逐行保留 |
+| `id=` / `uid=` | `platform_id` / `sender_id` | 去重键与身份的稳定性来源 |
+| `to=` 或正文里的 @ | `addressee=me` 仅当昵称与 `--owner-name` 完全一致；`to=` 指向别人记 `other`；其余 `none` | OCR 认错的 @ 不升级为点名，标 `addressee_ocr_degraded: true` 并降为 `none`；@ 整个丢了无法检测，只能保持 `none` |
+
+**截图 captured 时间永不进 `sent_at`。** 无平台时钟的行在本地归档/排序需要一个坐标；relay 模式用
+采集时钟、export 模式用落盘时刻，并用 `timestamp_is_capture_not_sent: true` 明确标记；写进
+`qq_jsonl` 时该行的 `timestamp` 为 `null`，`canonical_fields()` 也尊重显式 `sent_at=null`，
+不会拿 `Message.timestamp` 重新包装成发送时间。
+
+## 三、调用方式
+
+```bash
+python wechat_summary.py relay --from-ocr \
+  --file D:/safe-export/ocr-lines.txt \
+  --out D:/safe-export/qq-ocr-20261128.jsonl \
+  --owner-name fortuna --json
+```
+
+输出 JSON 给出 `counts.accepted_lines / written_messages / rejected_lines /
+sent_time_unknown_lines / possible_duplicates / dropped_duplicates`、`gaps`、逐行 `rejected`，
+以及 `dedupe_key`。`--out` 已存在直接拒绝覆盖，每批换新文件名。普通转贴不带 `--from-ocr` 时
+行为不变（空时间仍按旧契约拒绝）。
+
+## 四、给 Jack 的可直接引用说明
+
+> OCR 侧只产出这种文本行：`群名 | 发言人 | 时间 | 正文 [ | id=... uid=... to=@...]`。
+> 时间读不出就留空，绝不写截图 captured 时间；发言人读不出就报错，不猜身份。
+> 不实现 writer、不抓屏、不读聊天库、不发消息。统一入库走
+> `wechat_summary.py relay --from-ocr`，由它映射成 `qq_jsonl` / `Message.extra`：
+> 空时间 → `sent_at=null` + `sent_time_unknown` 缺口；@ 认错 → `addressee_ocr_degraded`
+> 且 `addressee=none`；不能解析的行带行号进 `rejected`；重复粘贴按
+> `(source_kind, group, platform_id)` 去重。
+
+## 五、合成测试
+
+`tests/test_ocr_relay.py` 覆盖：时间缺失（含回落 `sent_time_unknown`、不被 captured_at 冒充、
+经 `qq_jsonl` 往返仍为 null）、发言人缺失、群名缺失、同名不同人、跨群同 ID、重复行、
+OCR 认错/@丢失的 addressee 降级、非 OCR 模式不变、CLI `--from-ocr` 端到端。
+全部文本手写，无抓屏、无真实聊天数据。

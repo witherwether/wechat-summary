@@ -106,10 +106,31 @@ class QqJsonlSource(Source):
         for line_no, item in self._raw_messages:
             if str(item.get("chat_id") or "") != chat.id:
                 continue
-            try:
-                ts = _parse_time(item.get("timestamp"), self.tz)
-            except (TypeError, ValueError) as exc:
-                raise WSError("schema_unrecognized", f"QQ JSONL 第 {line_no} 行 timestamp 无效") from exc
+            extra = dict(item.get("extra") or {})
+            raw_ts = item.get("timestamp")
+            if raw_ts is None or str(raw_ts).strip() == "":
+                # 无平台时钟的 OCR 行：timestamp=null 是契约的一部分。只有在
+                # extra.sent_time_unknown 显式为真时才接受，绝不静默把空时间当现在。
+                if extra.get("sent_time_unknown") is not True:
+                    raise WSError(
+                        "schema_unrecognized",
+                        f"QQ JSONL 第 {line_no} 行 timestamp 为空且未标 sent_time_unknown",
+                    )
+                stamp = str(extra.get("captured_at") or "").strip()
+                try:
+                    ts = datetime.fromisoformat(stamp) if stamp else datetime.now(self.tz)
+                except ValueError:
+                    ts = datetime.now(self.tz)
+                extra.update({
+                    "sent_at": None,
+                    "sent_time_unknown": True,
+                    "timestamp_is_capture_not_sent": True,
+                })
+            else:
+                try:
+                    ts = _parse_time(raw_ts, self.tz)
+                except (TypeError, ValueError) as exc:
+                    raise WSError("schema_unrecognized", f"QQ JSONL 第 {line_no} 行 timestamp 无效") from exc
             sender_id = str(item.get("sender_id") or "").strip()
             if not sender_id:
                 raise WSError("schema_unrecognized", f"QQ JSONL 第 {line_no} 行 message 缺少 sender_id")
@@ -119,7 +140,6 @@ class QqJsonlSource(Source):
             if mtype not in MESSAGE_TYPES:
                 mtype = "unknown"
             text = str(item.get("text") or "")
-            extra = dict(item.get("extra") or {})
             # 导出方可显式声明 collection_method（如 live_at）；缺省才是 user_export。
             # 绝不把声明覆盖成 user_export，否则 live_at 会被误记为导出、掩盖来源。
             extra.update({
@@ -134,7 +154,8 @@ class QqJsonlSource(Source):
                     extra["urls"] = urls
             msg_id = str(item.get("id") or "").strip()
             if not msg_id:
-                seed = f"{chat.id}|{line_no}|{ts.isoformat()}|{sender_id}|{text}"
+                clock = extra.get("sent_at") or ts.isoformat(timespec="seconds")
+                seed = f"{chat.id}|{line_no}|{clock}|{sender_id}|{text}"
                 msg_id = "q" + hashlib.sha1(seed.encode("utf-8")).hexdigest()[:10]
             if msg_id in seen or msg_id in self._message_ids:
                 raise WSError("schema_unrecognized", f"QQ 导出中消息 ID 重复（会污染跨会话证据索引）：{msg_id}")

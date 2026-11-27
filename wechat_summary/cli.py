@@ -111,6 +111,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="relay=人工转贴（记采集时钟）；export=用户导出文件（采集时钟未知）")
     p.add_argument("--owner-name", action="append",
                    help="负责人昵称；只有显式 @ 该昵称才标 addressee=me，可重复")
+    p.add_argument("--from-ocr", action="store_true",
+                   help="OCR 文本行严格模式：时间栏可留空（sent_at=null + sent_time_unknown），发言人不可缺，@ 认错就降级")
     p.add_argument("--now", help=argparse.SUPPRESS)
 
     p = sub.add_parser("doctor", help="检查数据源可读性、覆盖范围与配置")
@@ -241,6 +243,7 @@ def cmd_relay(args, config):
     result = build_relay(
         text, tz=tz, source_kind=args.source_kind, source_ref=source_ref,
         owner_names=args.owner_name or (), default_chat=args.chat,
+        ocr_mode=args.from_ocr,
         captured_at=(datetime.fromisoformat(args.now).astimezone(tz).isoformat(timespec="seconds")
                      if getattr(args, "now", None) else None),
     )
