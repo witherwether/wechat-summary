@@ -195,6 +195,7 @@ python ~/.wechat-report/skill/wechat_summary.py setup --extract-key
 | `list-chats` | 列出群名、ID、成员数、最近消息时间 |
 | `prepare` | 取数、统计，生成素材包；支持微信、统一 JSON 和本分支的 QQ 数据源 |
 | `brief` | 生成 Allen 风格的 NOW/LATER 私聊情报简报 `brief.md` / `brief.json` |
+| `ask` | 离线用户命令：`today` 总结今天 / `mine` 只看与我相关 / `open` 未完成事项 / `person` 这个人之前怎么说 |
 | `validate` | 校验语义稿，生成 `report.json` |
 | `render` | 输出 MD / HTML / PNG |
 | `previews` | 用示例数据生成 8 种风格的对比页 |
@@ -231,6 +232,32 @@ python wechat_summary.py brief --source-qq-jsonl examples/qq-neutral.jsonl \
 
 `brief.json` 完整保存每条消息的分流和证据；`brief.md` 默认最多展开 100 条 LATER。已有输出文件时拒绝覆盖。官方事件导出可改用 `--source-qq-official-events examples/qq-official-events.jsonl`。NTQQ 明文副本用法、事件导出格式、隐私风险和真实环境验证步骤见 [docs/qq-support.md](docs/qq-support.md)，分层设计见 [docs/architecture.md](docs/architecture.md)。
 
+## 离线用户命令（`ask`）
+
+四条命令在已有记忆/分流/对话层之上提供**离线**回查，只读显式传入的数据源，不联网、不取钥、不登录、不监听实时事件，也不代表任意群的全量覆盖：
+
+```bash
+# 总结今天：NOW 优先、LATER 留档
+python wechat_summary.py ask today --source-qq-jsonl examples/qq-neutral.jsonl \
+  --chats "合成情报群,合成私聊" --date 2026-11-26 --json
+
+# 只看与我相关：仅限 @你、回复你、私聊、受信任联系人明确请求
+python wechat_summary.py ask mine --source-qq-jsonl examples/qq-neutral.jsonl \
+  --chats "合成情报群" --date 2026-11-26 --json
+
+# 未完成事项：delivered/read/completed 三态分离，已提醒未完成的仍在清单
+python wechat_summary.py ask open --source-qq-jsonl examples/qq-neutral.jsonl \
+  --chats "合成情报群" --date 2026-11-26 --json
+
+# 这个人之前怎么说（可用 --all-time 或 --since/--until 扩大回查范围）
+python wechat_summary.py ask person --name 阿梨 --source-qq-jsonl examples/qq-neutral.jsonl \
+  --chats "合成情报群,合成私聊" --all-time --json
+```
+
+输出骨架在四条命令间一致：`NOW` / `LATER` 双通道、`grouped` 按会话分组、每条消息的 `message_id` 证据与 `evidence` 原文索引、发言人、采集方式 `source`、置信度 `confidence` 与 `uncertain` 项，以及 `states`（`delivered` / `read` / `completed` / `pending` 分开）。`gaps` 显式列出未解析语义的语音/图片/文件，不会把它们伪装成已理解的消息。取消/延期按对话层证据更新，取消项进 `closed_items`。`person` 的频率候选只放在 `candidates`（`auto_promoted: false`），绝不自动写进 `facts`；跨群同一人只有在用户确认后才合并，未确认留在 `links`（`merged: false`）。
+
+偏好模板在 [config.offline-commands.example.yaml](config.offline-commands.example.yaml)：授权群与时间范围、兴趣候选、重要联系人、免打扰时段、摘要时间、简报渠道、跨群人物关联都在其中留空或给占位示例。程序不会替你配置任何常驻定时任务或摘要时间，也没有写死真实通知渠道；凭据不要写进配置、仓库或聊天。
+
 ## 测试
 
 ```bash
@@ -241,7 +268,7 @@ python -m pip install zstandard
 python -m unittest discover -s tests
 ```
 
-共 139 个离线测试，覆盖消息解析、群昵称、时间窗、统计、语义稿校验、8 种主题在多种场景下的渲染、端到端流程、接入流程、定时任务，以及 NOW/LATER、证据归属、QQ JSONL、NTQQ 明文 SQLite/Protobuf fixture、官方事件导出覆盖审计和加密库拒绝。测试不会定位或读取真实聊天数据库。
+共 154 个离线测试，覆盖消息解析、群昵称、时间窗、统计、语义稿校验、8 种主题在多种场景下的渲染、端到端流程、接入流程、定时任务，以及 NOW/LATER、证据归属、QQ JSONL、NTQQ 明文 SQLite/Protobuf fixture、官方事件导出覆盖审计和加密库拒绝；新增的四条 `ask` 命令测试覆盖输出结构、证据归属、候选兴趣不固化、三态分离、取消/延期按证据更新与语音/图片/文件缺口。测试全部使用合成数据，不会定位或读取真实聊天数据库。
 
 ## 技术栈
 
@@ -264,6 +291,7 @@ python -m unittest discover -s tests
 - 只处理你本人有权访问的数据。报告含真实聊天和联系人信息，分享前请确认符合群约定和当地法律。
 - QQ 明文副本、导出 JSONL 和私聊简报同样敏感；不要提交数据库、WAL、密钥、真实导出或报告。
 - 离线桌面历史库可覆盖副本中已有的未 @ 历史消息；Mingle 官方 QQ Bot 仍只有 @、回复和私聊，二者不可混淆。
+- `ask` 四条命令只分析显式传入的离线数据，不建立实时连接、不注册定时任务；私聊简报与命令结果均为私密材料，不要转发到群。
 - 本项目与腾讯、微信、QQ 无关，也不代表上游 Andrew-liu 对改造能力背书。
 
 ## 项目结构
@@ -282,7 +310,8 @@ wechat-summary/
 ├── INSTALL.md           # 给 Agent 看的一句话接入指引
 ├── install.ps1          # 一行安装 / 更新脚本
 ├── LICENSE              # MIT 协议
-└── config.example.yaml  # 配置模板
+├── config.example.yaml  # 配置模板
+└── config.offline-commands.example.yaml  # 阶段 4 离线命令偏好模板（真实值留空）
 ```
 
 ## 参与贡献

@@ -25,11 +25,34 @@
 | `list-chats` | 列群：名称、ID、成员数、最近消息时间 | `--filter` `--limit` `--all-chats` |
 | `prepare` | 取数、统计、生成素材包 | `--chats` `--group-set` `--period` `--date` `--since` `--until` `--mode` `--out-root` |
 | `brief` | 生成 NOW/LATER 私聊情报简报；所有消息完整写入 JSON，Markdown 可限制 LATER 展开数 | `--chats` `--group-set` `--period` `--date` `--since` `--until` `--out` / `--out-root` `--later-limit` |
+| `ask` | 离线用户命令（见下）；`today` / `mine` / `open` / `person` 四选一 | `--chats` `--group-set` `--date` `--since` `--until` `--all-time`（person）`--name`（person） |
 | `validate` | 校验 semantic.json，生成 report.json | `--run` `--semantic` |
 | `render` | 渲染 MD / HTML / PNG | `--run` `--theme` `--format` `--stats-only` |
 | `list-themes` | 列出可用主题 | — |
 
 `--chats` 和 `--theme`、`--format` 都可以重复或用逗号分隔。`--theme all` 渲染全部主题。
+
+## 离线用户命令 `ask`
+
+在记忆 / 分流 / 对话层之上提供四条离线回查命令，所有参数与其他子命令一致，`--json` 返回统一骨架：
+
+| action | 中文名 | 行为 |
+|---|---|---|
+| `today` | 总结今天 | 全窗口消息按 NOW / LATER 分组；语音/图片/文件只列入 `gaps` |
+| `mine` | 只看与我相关 | 只收 @负责人、回复负责人、私聊、受信任联系人明确请求；普通群聊不算 |
+| `open` | 未完成事项 | 账本里 NOW 且未 completed 的项 + 未关闭/延期话题；已提醒（`delivered`）仍未完成者保留，`completed` 进 `closed_items` |
+| `person` | 这个人之前怎么说 | 按姓名/ID 回查消息证据与记忆层结论；兴趣候选只进 `candidates`，跨群同人未确认不合并 |
+
+```bash
+python -m wechat_summary ask today --source-qq-jsonl examples/qq-neutral.jsonl \
+  --chats "合成情报群" --date 2026-11-26 --json
+python -m wechat_summary ask person --name 阿梨 --source-qq-jsonl examples/qq-neutral.jsonl \
+  --chats "合成情报群" --all-time --json
+```
+
+`ask` 默认取配置时区的**今天**（与 `brief` 默认取昨天不同），`--date` 可指定日期，`--since/--until` 走自定义窗；`person` 另可用 `--all-time` 回查所选会话的全部可用消息。所有动作只读显式指定的数据源，不联网、不取钥、不登录、不监听实时事件；`mode` 恒为 `offline`，`not_a_live_feed` 恒为 `true`。`--name` 缺失时 person 动作返回退出码 1。
+
+统一输出骨架含：`NOW` / `LATER` 双通道、`grouped` 按会话分组、每条消息的 `message_id` 与 `evidence` 原文索引（含发言人、`source` 采集方式、`quality`）、`confidence` / `uncertain`、`states`（`delivered` / `read` / `completed` / `pending` 分开，三者互不替代）、`gaps`、`open_items` / `closed_items`、`warnings` 与 `notes`。跨群人物关联只在 `offline_commands.person_links` 中 `confirmed_by_user: true` 时合并；兴趣候选取自 `offline_commands.interest_candidates`，标记 `auto_promoted: false`，不写入事实。完整偏好字段见 `config.offline-commands.example.yaml`。
 
 ## 时间窗
 
@@ -73,8 +96,9 @@
 | `json` | 统一消息 JSON，见 `examples/group-messages.json`；可用 `python -m wechat_summary.export_json` 从任意数据源导出 |
 | `qq_jsonl` | 用户导出/脱敏 QQ 中立 JSONL，支持群和私聊；格式见 `docs/qq-support.md` 和 `examples/qq-neutral.jsonl` |
 | `qq_nt` | NTQQ **已解密明文**副本，`source.path` 指向 `nt_msg.db`，可选 `source.group_info_path`；只支持有限群消息，不含取钥/解密 |
+| `qq_official_events` | 已导出的官方网关事件 JSON/JSONL（含 `GROUP_MESSAGE_CREATE`），离线读取并审计缺口；不联网、不核实权限，不代表实时全量覆盖 |
 
-命令行可分别用 `--source-qq-jsonl PATH`、`--source-qq-nt PATH` 和 `--group-info PATH` 临时覆盖配置。所有数据库都以 SQLite `mode=ro` 打开并设置 `PRAGMA query_only`。QQ 原始加密库和未识别字段会被拒绝，真实版本验证与官方 Bot 权限边界见 `docs/qq-support.md`。
+命令行可分别用 `--source-qq-jsonl PATH`、`--source-qq-nt PATH`、`--source-qq-official-events PATH` 和 `--group-info PATH` 临时覆盖配置。所有数据库都以 SQLite `mode=ro` 打开并设置 `PRAGMA query_only`。QQ 原始加密库和未识别字段会被拒绝，真实版本验证与官方 Bot 权限边界见 `docs/qq-support.md`。
 
 ## 新增主题
 

@@ -29,6 +29,19 @@ me:
 intelligence:
   trusted_contact_ids: []     # 可选：受信任联系人 ID；其明确请求可进入 NOW（仍需复核）
 
+# 阶段 4 离线命令层（ask today/mine/open/person）的用户偏好。
+# 完整字段说明见 config.offline-commands.example.yaml；所有真实值由 fortuna 自己填写。
+# 这里全部留空：不预设授权范围、不注册定时任务、不指定真实通知渠道。
+offline_commands:
+  authorized_chats: []
+  authorized_range: {from: "", until: ""}
+  interest_candidates: []     # 候选不等于事实，不自动固化进画像
+  important_contacts: []
+  quiet_hours: []
+  summary_time: ""            # 留空；不由程序替你决定摘要时间
+  brief_channel: ""           # 留空；代码不写死真实通知渠道
+  person_links: []            # 跨群同一人只能由用户确认后关联
+
 group_sets:
   ai-groups:
     - "AI 产品交流群"

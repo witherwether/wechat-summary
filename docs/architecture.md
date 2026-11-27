@@ -49,6 +49,10 @@ decrypted_dir          json / jsonl            qq_nt        qq_official_events
        prepare / validate / render   intelligence
        原群日报/周报/月报             triage → profiles/events → PrivateBrief
                                       NOW/LATER + 私聊 brief.md/json
+                                                 │
+                                                 ▼
+                                      commands.OfflineCommandEngine
+                                      today / mine / open / person（离线）
 ```
 
 这次没有复制一套统计或渲染器，也没有把微信解析器改名冒充通用解析。平台特定部分留在适配器内：
@@ -60,6 +64,22 @@ decrypted_dir          json / jsonl            qq_nt        qq_official_events
 - `intelligence/triage.py`：保守规则；默认 LATER，结构性 @/回复/私聊和高置信元数据优先，关键词只给中置信度。
 - `intelligence/brief.py`：按会话组织 NOW/LATER，保留发言人、原文片段、消息 ID、紧急度、理由和采集方式；Markdown 可限制 LATER 条数，JSON 永不丢弃。
 - `cli.py::brief`：复用时间窗、群选择和配置；输出目录已有简报时拒绝覆盖。
+- `intelligence/memory.py`：证据型画像条目，可查询、纠正、停用、删除；兴趣候选与事实分开。
+- `intelligence/triage_state.py`：处理账本，`delivered` / `read` / `completed` 三态分离，紧急项未 completed 就留在未完成清单。
+- `intelligence/conversation.py`：引用图优先、时间/语义兜底的话题结构；取消/延期按证据更新，跨话题的公共 @ 前缀不作为关键词。
+- `intelligence/commands.py` 与 `cli.py::ask`：四条离线命令的统一输出骨架，下面单列。
+
+## 离线命令层（阶段 4 的不依赖账号部分）
+
+`ask today|mine|open|person` 只读取调用方显式传入的消息集合（合成夹具或用户导出），不联网、不取钥、不登录、不监听实时事件，`mode` 恒为 `offline`、`not_a_live_feed` 恒为 `true`。它们与微信/QQ 的实时接入无关，也不能证明全量覆盖。
+
+四条命令共用同一骨架：`NOW` / `LATER` 双通道、`grouped` 按会话分组、`evidence` 原文索引（消息 ID、发言人、采集方式、质量）、每条的 `confidence` 与 `uncertain`、`states`（`delivered` / `read` / `completed` / `pending` 分开）、`gaps`、`open_items` / `closed_items`、`warnings` / `notes`。
+
+- 语音/图片/文件没有可核对的文本语义：仍进账本，但只出现在 `gaps`，不伪装成已理解的 NOW/LATER 条目。
+- 取消/延期由对话层按证据更新：取消项连同原消息与取消消息 ID 进 `closed_items`，延期项保留原文并仍在未完成清单。
+- 兴趣来自 `offline_commands.interest_candidates`，只作 `candidates`（`auto_promoted: false`），不写入记忆层事实。
+- 跨群同一人只有在 `offline_commands.person_links` 中 `confirmed_by_user: true` 才合并；否则保持独立身份并列入 `links`。
+- 偏好模板 `config.offline-commands.example.yaml` 全部留空/占位：程序既不替 fortuna 设摘要时间，也不注册常驻定时任务或写死真实通知渠道。
 
 ## 人物画像的刻意限制
 
@@ -72,6 +92,7 @@ decrypted_dir          json / jsonl            qq_nt        qq_official_events
 - **采集方式**：`user_export`、`ntqq_plaintext_copy` 与 `official_gateway_event_export` 明确区分。
 - **证据质量**：`reported` 表示用户导出，`observed` 表示在明文副本中观察到；都不代表原话所陈述的现实事件为真。
 - **分流置信度**：高表示 @/回复/私聊等结构证据，中表示关键词启发式，需要人复核。
+- **状态分离**：`delivered`（已提醒/已交付）不等于 `read`（已读），更不等于 `completed`（已完成）；紧急项即使已提醒，也必须留到有 completed 证据才从未完成清单移除。
 
 ## 安全边界
 

@@ -58,6 +58,11 @@ def _reply_to_owner(message: Message, policy: TriagePolicy) -> bool:
     )
 
 
+# 公开别名：离线命令层复用同一套结构证据判定，避免两处规则各自漂移。
+is_direct_mention = _direct_mention
+is_reply_to_owner = _reply_to_owner
+
+
 def triage_message(message: Message, policy: TriagePolicy) -> TriageResult:
     evidence = Evidence.from_message(message)
     if message.is_self:

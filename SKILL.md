@@ -72,6 +72,22 @@ python "$SKILL/wechat_summary.py" brief --source-qq-jsonl <导出文件> \
 - 人物档案只自动记录可回查活动事实，不自动推断人格或关系。
 - 输出含真实数据时只能私聊交付，不转发进群；已有 `brief.json/brief.md` 时换目录，不覆盖。
 
+## 离线用户命令（`ask`）
+
+当用户说“总结今天 / 只看与我相关 / 未完成事项 / 这个人之前怎么说”时，用 `ask` 的四条离线命令，不要把它说成实时接入：
+
+```bash
+python "$SKILL/wechat_summary.py" ask today --source-qq-jsonl <导出文件> --chats "群名" --json
+python "$SKILL/wechat_summary.py" ask mine --source-qq-jsonl <导出文件> --chats "群名" --json
+python "$SKILL/wechat_summary.py" ask open --source-qq-jsonl <导出文件> --chats "群名" --json
+python "$SKILL/wechat_summary.py" ask person --name <姓名> --source-qq-jsonl <导出文件> --chats "群名" --all-time --json
+```
+
+- `ask` 默认取配置时区的今天（`--date` 可改），`--since/--until` 自定义窗，`person` 可加 `--all-time` 回查所选会话全部可用消息。
+- 输出同时给 NOW/LATER、按会话分组、消息 ID 与原文证据、发言人、采集方式、置信度、不确定项，以及 `delivered/read/completed/pending` 分开的三态；已提醒但未完成的紧急项仍在 `open_items`。
+- 语音/图片/文件只进 `gaps`，不编造语义。兴趣候选只在 `candidates`（`auto_promoted: false`），不写入事实；跨群同一人未获用户确认不合并（见 `config.offline-commands.example.yaml`）。
+- 程序不替用户配置摘要时间或常驻定时任务，也没有写死真实通知渠道；凭据不要写进配置、仓库或聊天。
+
 ## 写作要点（详见 writing-guide）
 
 - 标题写结论，不写“关于 X 的讨论”。
@@ -87,6 +103,7 @@ python "$SKILL/wechat_summary.py" brief --source-qq-jsonl <导出文件> \
 - 不把旧报告当作消息来源；不用“没读到”冒充“没有”，素材里的 warnings 要写进 `editor_note` 或交付说明。
 - QQ 离线桌面库、官方事件导出与 Mingle 官方 Bot 是三条通道：前两条只覆盖已落盘/已导出的内容，后者仍只保证 @、回复和私聊。绝不声称突破官方权限墙，不使用非官方个人号协议绕过群权限。
 - 报告标注 `semantic_truth: not-verified`：格式校验通过不代表观点已核实。
+- `ask` 四条命令都是离线快照：不联网、不取钥、不登录、不监听实时事件；`mode` 为 `offline`，不能拿它证明全群覆盖。
 
 ## 参考
 

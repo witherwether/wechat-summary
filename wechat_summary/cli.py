@@ -140,6 +140,24 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--later-limit", type=int, default=100, help="Markdown 展开的 LATER 条数；JSON 始终完整保留")
     p.add_argument("--now", help=argparse.SUPPRESS)
 
+    p = sub.add_parser(
+        "ask",
+        help="离线用户命令：today=总结今天 / mine=只看与我相关 / open=未完成事项 / person=这个人之前怎么说",
+    )
+    _add_common(p)
+    _add_source(p)
+    p.add_argument("action", choices=("today", "mine", "open", "person"),
+                   help="要执行的离线命令")
+    p.add_argument("--name", help="person 动作：要回查的发言人姓名或 ID")
+    p.add_argument("--chats", action="append", help="群/私聊名称或 ID，可重复或逗号分隔")
+    p.add_argument("--group-set", help="配置 group_sets 中的集合名")
+    p.add_argument("--date", help="today 等命令的日期（YYYY-MM-DD）；默认配置时区的今天")
+    p.add_argument("--since", help="custom 起点（含）")
+    p.add_argument("--until", help="custom 终点（不含）")
+    p.add_argument("--all-time", action="store_true",
+                   help="person 动作：读取所选会话的全部可用消息（仍为离线快照）")
+    p.add_argument("--now", help=argparse.SUPPRESS)
+
     p = sub.add_parser("validate", help="校验 Agent 写的 semantic.json 并合成 report.json")
     _add_common(p)
     p.add_argument("--run", required=True, help="prepare 生成的输出目录")
@@ -276,6 +294,58 @@ def cmd_brief(args, config):
     return write_private_brief(brief, out_dir, later_limit=max(0, args.later_limit)), EXIT_OK
 
 
+def cmd_ask(args, config):
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from .intelligence.commands import OfflineCommandEngine
+    from .selection import resolve_chats
+    from .sources import open_source
+    from .window import Window, compute_window
+
+    if args.action == "person" and not (args.name or "").strip():
+        raise WSError("person_required", "人物回查需要 --name 指定发言人姓名或 ID")
+
+    tz_name = config.get("timezone") or "Asia/Shanghai"
+    tz = ZoneInfo(tz_name)
+    now_dt = datetime.fromisoformat(args.now).astimezone(tz) if args.now else datetime.now(tz)
+    if args.since or args.until:
+        window = compute_window(
+            "custom", tz=tz, tz_name=tz_name, since=args.since, until=args.until, now=now_dt,
+        )
+    elif args.all_time:
+        window = Window("custom", datetime(1970, 1, 1, tzinfo=tz), now_dt + timedelta(days=1), tz_name)
+    else:
+        # “今天”按配置时区取当天，而不是日报默认的前一天。
+        window = compute_window(
+            "daily", tz=tz, tz_name=tz_name, week_start=config.get("week_start", "monday"),
+            date_text=args.date or now_dt.date().isoformat(), now=now_dt,
+        )
+
+    with open_source(config, **_source_overrides(args)) as source:
+        selected, _label = resolve_chats(
+            source.list_chats(include_private=True), names=_csv_list(args.chats),
+            group_set=args.group_set, group_sets=config.get("group_sets") or {},
+        )
+        messages = [m for chat in selected for m in source.messages(chat, window.since, window.until)]
+        warnings = list((source.doctor().get("warnings") or []))
+    warnings.append("离线命令：只读取显式指定的只读数据源，不代表实时接入或全量覆盖。")
+
+    engine = OfflineCommandEngine(
+        config, chats=selected, messages=messages, window=window,
+        generated_at=now_dt, warnings=warnings,
+    )
+    if args.action == "person":
+        payload = engine.person_recall(args.name)
+    else:
+        payload = {
+            "today": engine.summarize_today,
+            "mine": engine.only_related_to_me,
+            "open": engine.list_open_items,
+        }[args.action]()
+    return payload, EXIT_OK
+
+
 def cmd_validate(args, config):
     from .semantic import validate_run
 
@@ -347,6 +417,7 @@ COMMANDS: dict[str, Callable] = {
     "list-chats": cmd_list_chats,
     "prepare": cmd_prepare,
     "brief": cmd_brief,
+    "ask": cmd_ask,
     "validate": cmd_validate,
     "render": cmd_render,
     "list-themes": cmd_list_themes,

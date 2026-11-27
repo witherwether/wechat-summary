@@ -71,10 +71,21 @@ class ConversationAnalyzer:
             # try attach to an open topic by keyword overlap
             attached = False
             for t in self.topics:
-                if t.status == "open" and any(w in m.text for w in t.title.split() if len(w) > 2):
+                if m.msg_id in t.evidence_ids:
+                    # 引用链的根消息已在该话题内，不得重复计入证据。
+                    attached = True
+                    break
+                # @提及是跨话题的公共前缀，不能当作话题关键词；否则会把
+                # 不同话题的消息错误串在一起，进而错误地触发取消/延期。
+                keywords = [
+                    w for w in t.title.split()
+                    if len(w) > 2 and not w.startswith("@")
+                ]
+                if t.status == "open" and any(w in m.text for w in keywords):
                     t.participants = list(set(t.participants) | {m.sender_name})
                     t.views.append({"speaker": m.sender_name, "text": m.text})
                     t.evidence_ids.append(m.msg_id)
+                    t.uncertain_links.append("time_or_semantic_attachment")
                     attached = True
                     break
             if not attached:
@@ -102,7 +113,10 @@ class ConversationAnalyzer:
                         t.history.append(m.msg_id)
         # mark uncertain links for time-only attachments
         for t in self.topics:
-            if not any(e in [x for g in quote_groups.values() for x in [y.msg_id for y in g]] for e in t.evidence_ids):
+            if not t.uncertain_links and not any(
+                e in [x for g in quote_groups.values() for x in [y.msg_id for y in g]]
+                for e in t.evidence_ids
+            ):
                 if len(t.evidence_ids) > 1:
                     t.uncertain_links.append("time_or_semantic_attachment")
         return list(self.topics)

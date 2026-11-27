@@ -30,6 +30,18 @@ DEFAULTS: dict[str, Any] = {
     "refresh": {"command": "", "cwd": "", "timeout_seconds": 1800},
     "me": {"ids": [], "names": []},
     "intelligence": {"trusted_contact_ids": []},
+    # 阶段 4 离线命令层的用户偏好；全部为空，真实值由 fortuna 自己填在
+    # config.offline-commands.example.yaml 对应的配置里，代码不含真实渠道。
+    "offline_commands": {
+        "authorized_chats": [],
+        "authorized_range": {"from": "", "until": ""},
+        "interest_candidates": [],
+        "important_contacts": [],
+        "quiet_hours": [],
+        "summary_time": "",
+        "brief_channel": "",
+        "person_links": [],
+    },
     "group_sets": {},
     "output": {
         "root": "~/Documents/wechat-summary",
@@ -289,6 +301,24 @@ def _normalize(config: dict[str, Any]) -> None:
     elif not isinstance(trusted, list):
         raise WSError("config_invalid", "intelligence.trusted_contact_ids 必须是列表")
     config["intelligence"] = intelligence
+    offline = config.get("offline_commands") or {}
+    for key in (
+        "authorized_chats", "interest_candidates", "important_contacts",
+        "quiet_hours", "person_links",
+    ):
+        value = offline.get(key)
+        if value is None:
+            offline[key] = []
+        elif isinstance(value, str):
+            offline[key] = [value]
+        elif not isinstance(value, list):
+            raise WSError("config_invalid", f"offline_commands.{key} 必须是列表")
+    if not isinstance(offline.get("authorized_range") or {}, dict):
+        raise WSError("config_invalid", "offline_commands.authorized_range 必须是映射")
+    offline.setdefault("authorized_range", {"from": "", "until": ""})
+    offline.setdefault("summary_time", "")
+    offline.setdefault("brief_channel", "")
+    config["offline_commands"] = offline
     render = config.get("render") or {}
     for key in ("themes", "formats"):
         value = render.get(key)

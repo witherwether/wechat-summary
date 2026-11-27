@@ -146,6 +146,30 @@ def _fmt_brief(p):
             f"- {p.get('brief_md')}\n- {p.get('brief_json')}\n请勿把私密简报收发进群。")
 
 
+def _fmt_ask(p):
+    lines = [f"{p.get('command_label', '离线命令')}｜{p.get('window', {}).get('range_text', '')}（离线快照）"]
+    lines.append(f"NOW {len(p.get('NOW', []))} 条；LATER {len(p.get('LATER', []))} 条；未完成的 {len(p.get('open_items', []))} 条。")
+    for section in p.get("grouped", []):
+        if not section.get("groups"):
+            continue
+        lines.append(f"[{section['lane']}]")
+        for group in section["groups"]:
+            lines.append(f"  {group['group']}")
+            for item in group["items"][:20]:
+                speaker = (item.get("speaker") or {}).get("display_name") or (", ".join(item.get("speakers") or []) or "?")
+                lines.append(
+                    f"    `{item.get('message_id') or item.get('topic_id') or ''}` "
+                    f"{speaker}｜{item.get('confidence')}｜{item.get('status') or item.get('lane')}："
+                    f"{str(item.get('text') or item.get('title') or '').replace(chr(10), ' ')[:80]}"
+                )
+    for gap in p.get("gaps", []):
+        lines.append(f"  缺口 `{gap['message_id']}`：{gap['type']}（{gap['reason']}）")
+    for warn in p.get("warnings", []):
+        lines.append("注意：" + warn)
+    lines.append("完整证据、三态与不确定项请用 --json 查看；不要把私密结果转发到群。")
+    return "\n".join(lines)
+
+
 def _fmt_validate(p):
     if p.get("ok"):
         lines = [f"校验通过，已生成 {len(p.get('reports', []))} 份 report.json"]
