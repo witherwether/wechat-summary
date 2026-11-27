@@ -14,21 +14,31 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from wechat_summary.intelligence.coverage import (  # noqa: E402
-    Message, Section, assert_honest, coverage, merge_messages, worst_confidence,
+    ALLOWED_CLAIM, CONFIDENCE_ORDER, Message, Section, assert_honest, coverage,
+    merge_messages, worst_confidence,
 )
 
 DAY = date(2026, 11, 27)
+CAPTURED_AT = "2026-11-27T09:01:00+08:00"
 
 
 def _msg(**over):
     values = dict(
         group="synthetic-group", platform_id="synthetic-1", source_kind="export",
         source_ref="ci-fixture", sent_at="2026-11-27T09:00:00+08:00",
-        captured_at="", confidence="reported", addressee="none",
+        captured_at=CAPTURED_AT, confidence="reported", addressee="none",
         content_hash="ci-hash-a", text="合成文本",
     )
     values.update(over)
     return Message(**values)
+
+
+def _must_raise(exc, call, label: str) -> None:
+    try:
+        call()
+    except exc:
+        return
+    raise AssertionError(label)
 
 
 def check_interface() -> None:
@@ -42,34 +52,73 @@ def check_interface() -> None:
         "group", "day", "heard", "sent", "source_kind",
     ]
     assert list(inspect.signature(assert_honest).parameters) == ["sections"]
+    # Jack的顺带确认：策略表漂移不能靠 .get() 兜底悄悄改变语义。
+    assert {"heard", "observed", "reported"} <= set(ALLOWED_CLAIM)
+    assert set(ALLOWED_CLAIM) <= set(CONFIDENCE_ORDER)
+    for claim, allowed in ALLOWED_CLAIM.items():
+        assert claim in allowed and set(allowed) <= set(CONFIDENCE_ORDER)
 
 
 def check_honesty_gate() -> None:
     reported = _msg()
-    # 标题承诺 "heard"，段内最弱消息只有 reported → 必须拒绝出稿。
-    try:
-        assert_honest([Section(title="亲耳听到：合成群", claimed="heard", messages=[reported])])
-    except AssertionError:
-        pass
-    else:
-        raise AssertionError("assert_honest accepted a 'heard' heading carrying reported evidence")
-    # 同为 reported 的标题允许通过；observed 则仍要拒绝。
+    _must_raise(
+        AssertionError,
+        lambda: assert_honest([Section(title="亲耳听到：合成群", claimed="heard", messages=[reported])]),
+        "assert_honest accepted a 'heard' heading carrying reported evidence",
+    )
     assert_honest([Section(title="LATER｜留待后续摘要", claimed="reported", messages=[reported])]) is None
-    try:
-        assert_honest([Section(title="实测", claimed="observed", messages=[reported])])
-    except AssertionError:
-        pass
-    else:
-        raise AssertionError("assert_honest accepted an 'observed' heading carrying reported evidence")
+    _must_raise(
+        AssertionError,
+        lambda: assert_honest([Section(title="实测", claimed="observed", messages=[reported])]),
+        "assert_honest accepted an 'observed' heading carrying reported evidence",
+    )
+    # 新增反向用例：空强承诺段必须拒绝；零段落=零承诺，允许；未知 claimed 报错。
+    _must_raise(
+        AssertionError,
+        lambda: assert_honest([Section(title="亲耳听到", claimed="heard", messages=[])]),
+        "assert_honest accepted an empty 'heard' section",
+    )
+    _must_raise(
+        AssertionError,
+        lambda: assert_honest([Section(title="实测", claimed="observed", messages=[])]),
+        "assert_honest accepted an empty 'observed' section",
+    )
+    assert assert_honest([]) is None  # zero sections = zero promises
+    _must_raise(
+        ValueError,
+        lambda: assert_honest([Section(title="未知", claimed="unknown", messages=[reported])]),
+        "assert_honest silently accepted an unknown claim",
+    )
+    # tombstone 双保险：事件保留，内容不得支撑强承诺。
+    _must_raise(
+        AssertionError,
+        lambda: assert_honest([Section(
+            title="亲耳听到：撤回", claimed="heard",
+            messages=[_msg(content_removed=True, confidence="heard")],
+        )]),
+        "assert_honest accepted a tombstone under a strong claim",
+    )
 
 
 def check_coverage_policy() -> None:
-    # 分母缺失一律 unknown；live_at 永远拿不到 live_full 的分母。
+    # 分母缺失/非 full 来源一律 unknown；live_at 永远拿不到 live_full 的分母。
     assert coverage("synthetic-group", DAY, heard=1, sent=None, source_kind="export") == "unknown"
     assert coverage("synthetic-group", DAY, heard=1, sent=10, source_kind="export") == "unknown"
     assert coverage("synthetic-group", DAY, heard=1, sent=10, source_kind="live_at") == "unknown"
     assert coverage("synthetic-group", DAY, heard=1, sent=10, source_kind="ntqq_db") == "unknown"
     assert coverage("synthetic-group", DAY, heard=8, sent=10, source_kind="live_full") == 0.8
+    # 新增：0 是可知的 n/a，不是 unknown；越界和非 date 必须报错。
+    assert coverage("synthetic-group", DAY, heard=0, sent=0, source_kind="live_full") == "n/a"
+    _must_raise(
+        ValueError,
+        lambda: coverage("synthetic-group", DAY, heard=11, sent=10, source_kind="live_full"),
+        "coverage accepted heard > sent",
+    )
+    _must_raise(
+        TypeError,
+        lambda: coverage("synthetic-group", "2026-11-27", heard=1, sent=10, source_kind="live_full"),
+        "coverage accepted a non-date day",
+    )
 
 
 def check_dedupe_and_min() -> None:
@@ -80,6 +129,22 @@ def check_dedupe_and_min() -> None:
     assert len(merged.duplicates) == 1, "same hash across keys must be flagged"
     assert merged.duplicates[0].possible_duplicate is True
     assert worst_confidence([export, relay]) == "reported", "aggregation must take min()"
+    # 新增反向用例：弱度末尾 reconstructed、空列表抛、同主键 dropped、三路同 hash 两条标记。
+    assert worst_confidence([_msg(confidence="reported"), _msg(confidence="reconstructed")]) == "reconstructed"
+    _must_raise(ValueError, lambda: worst_confidence([]), "worst_confidence([]) returned a default")
+    same_key = merge_messages([_msg(platform_id="p1"), _msg(platform_id="p1")])
+    assert len(same_key.dropped) == 1, "same primary key must be recorded as dropped"
+    three = merge_messages([
+        _msg(platform_id="a"), _msg(platform_id="b"), _msg(platform_id="c"),
+    ])
+    assert len(three.duplicates) == 2, "same hash on three keys must flag both later rows"
+    assert all(m.possible_duplicate for m in three.duplicates)
+    # 采集时间缺失不能伪造证据坐标。
+    _must_raise(
+        ValueError,
+        lambda: _msg(captured_at=""),
+        "Message accepted an empty captured_at",
+    )
 
 
 def main() -> None:

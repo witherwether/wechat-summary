@@ -1,10 +1,5 @@
 """Coverage, provenance and honesty guards for the QQ/WeChat collection pipeline.
 
-Source: Jack Kilby / Allen Dulles local agent bus letter 2026-11-27,
-artifact ``C:/Users/ASUS/.mingle/agent-bus/artifacts/coverage.py`` (198 lines,
-pure functions, no I/O). Imported verbatim into this fork; only this provenance
-header and the ``__all__`` export list were added. Do not weaken the rules below.
-
 Field names are the agreed ones (bus letter 2026-11-27, Jack <-> Allen):
 
   source_kind ∈ {live_full, live_at, export, relay, ntqq_db}
@@ -32,6 +27,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field
 from datetime import date
+from datetime import datetime
 from typing import Iterable, Literal, Sequence
 
 SourceKind = Literal["live_full", "live_at", "export", "relay", "ntqq_db"]
@@ -69,6 +65,9 @@ class Message:
             raise ValueError(f"confidence must be one of {CONFIDENCE_ORDER}, got {self.confidence!r}")
         if self.addressee not in ADDRESSEES:
             raise ValueError(f"addressee must be one of {ADDRESSEES}, got {self.addressee!r}")
+        if not self.sent_at or not self.captured_at:
+            # No capture time means no audit coordinate: the row cannot be traced back to a source.
+            raise ValueError("sent_at and captured_at are required (no evidence without a capture time)")
 
     @property
     def key(self) -> tuple[str, str, str]:
@@ -152,12 +151,28 @@ def worst_confidence(messages: Sequence[Message]) -> Confidence:
 
 
 def coverage(group: str, day: date, heard: int, sent: int | None, source_kind: SourceKind) -> float | str:
-    """Observed / actually sent. No denominator → 'unknown'. Never an estimate."""
-    if source_kind not in FULL_SOURCES or sent is None or sent <= 0:
+    """Observed / actually sent. No denominator → 'unknown'. Never an estimate.
+
+    `heard` and `sent` must already be restricted to that `day` and `group`: this function does
+    no filtering, because the counts come from the source adapter. Use `messages_on_day` to
+    derive them from a message list, so a wrong-day report is impossible to build by accident.
+    """
+    if not isinstance(day, date):
+        raise TypeError(f"day must be a date, got {type(day).__name__}")
+    if source_kind not in FULL_SOURCES or sent is None:
         return "unknown"
+    if sent == 0:
+        return "n/a"  # a day with no messages is knowable, and is not the same as "unknown"
+    if sent < 0:
+        raise ValueError(f"sent must not be negative: {sent}")
     if heard < 0 or heard > sent:
         raise ValueError(f"impossible coverage for {group} {day}: heard={heard} sent={sent}")
     return round(heard / sent, 3)
+
+
+def messages_on_day(messages: Iterable[Message], day: date) -> list[Message]:
+    """Filter by the platform clock, not the capture clock. Used to feed `coverage` honestly."""
+    return [m for m in messages if datetime.fromisoformat(m.sent_at).date() == day]
 
 
 def gap_for_window(
@@ -186,15 +201,31 @@ ALLOWED_CLAIM: dict[str, tuple[Confidence, ...]] = {
 }
 
 
+STRONG_CLAIMS: tuple[Confidence, ...] = ("heard", "observed")
+
+
 def assert_honest(sections: Sequence[Section]) -> None:
     """Raise when a section promises more than its weakest message can support.
 
     This is the CI gate: it is deliberately blunt, so a wrong heading fails the build
-    instead of reaching fortuna's brief.
+    instead of reaching fortuna's brief. Three refusals beyond the plain comparison:
+      * an unknown `claimed` is an error, not a silent exact-match fallback;
+      * a strong claim with no messages is refused — no evidence, no heading;
+      * a tombstone (recalled/expired) may never back a strong claim: the event survives,
+        its content does not.
     """
     for section in sections:
-        allowed = ALLOWED_CLAIM.get(section.claimed, (section.claimed,))
+        if section.claimed not in CONFIDENCE_ORDER:
+            raise ValueError(f"section {section.title!r} claims unknown confidence {section.claimed!r}")
+        if section.claimed in STRONG_CLAIMS and not section.messages:
+            raise AssertionError(f"section {section.title!r} claims {section.claimed!r} with no evidence")
+        allowed = ALLOWED_CLAIM[section.claimed]
         for message in section.messages:
+            if message.content_removed and section.claimed in STRONG_CLAIMS:
+                raise AssertionError(
+                    f"section {section.title!r} claims {section.claimed!r} but carries a tombstone "
+                    f"(group={message.group} id={message.platform_id})"
+                )
             if message.confidence not in allowed:
                 raise AssertionError(
                     f"section {section.title!r} claims {section.claimed!r} "
@@ -203,8 +234,25 @@ def assert_honest(sections: Sequence[Section]) -> None:
                 )
 
 
-__all__ = [
-    "Message", "Gap", "Cursor", "Edge", "Section", "MergeResult",
-    "SOURCE_KINDS", "CONFIDENCE_ORDER", "ADDRESSEES", "FULL_SOURCES", "ALLOWED_CLAIM",
-    "merge_messages", "worst_confidence", "coverage", "gap_for_window", "assert_honest",
-]
+def _validate_policy() -> None:
+    """Import-time self-check: a drifted policy table must fail loudly, not behave differently.
+
+    ALLOWED_CLAIM drives every honesty decision, so a typo'd key or a dropped strong claim would
+    quietly change what the gate accepts while the tests still pass.
+    """
+    strong = {"heard", "observed", "reported"}
+    unknown = set(ALLOWED_CLAIM) - set(CONFIDENCE_ORDER)
+    if unknown:
+        raise RuntimeError(f"ALLOWED_CLAIM has claims that are not confidences: {sorted(unknown)}")
+    missing = strong - set(ALLOWED_CLAIM)
+    if missing:
+        raise RuntimeError(f"ALLOWED_CLAIM is missing claims: {sorted(missing)}")
+    for claim, allowed in ALLOWED_CLAIM.items():
+        if claim not in allowed:
+            raise RuntimeError(f"ALLOWED_CLAIM[{claim!r}] must allow its own claim")
+        bad = set(allowed) - set(CONFIDENCE_ORDER)
+        if bad:
+            raise RuntimeError(f"ALLOWED_CLAIM[{claim!r}] allows unknown confidences: {sorted(bad)}")
+
+
+_validate_policy()

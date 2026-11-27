@@ -18,11 +18,12 @@ from test_qq_sources import varint, vb, vi  # noqa: E402
 
 from wechat_summary.config import DEFAULTS, deep_merge  # noqa: E402
 from wechat_summary.intelligence.coverage import (  # noqa: E402
-    Message as CoverageMessage, Section, assert_honest, coverage, worst_confidence,
+    ALLOWED_CLAIM, CONFIDENCE_ORDER, Message as CoverageMessage, Section, assert_honest,
+    coverage, merge_messages, messages_on_day, worst_confidence,
 )
 from wechat_summary.intelligence.evidence import (  # noqa: E402
-    apply_canonical_fields, build_coverage_report, claim_from_title, sections_for_output,
-    source_kind_for_method,
+    apply_canonical_fields, build_coverage_report, claim_from_title,
+    sections_for_output, source_kind_for_method, to_coverage_message,
 )
 from wechat_summary.sources import open_source  # noqa: E402
 from wechat_summary.window import compute_window  # noqa: E402
@@ -205,9 +206,9 @@ class DedupeAndCoverageTests(unittest.TestCase):
 
     def test_worst_confidence_aggregates_by_min(self):
         msgs = [
-            CoverageMessage("g", "1", "export", "r", "t", "t", "heard", "none"),
-            CoverageMessage("g", "2", "export", "r", "t", "t", "observed", "none"),
-            CoverageMessage("g", "3", "export", "r", "t", "t", "reported", "none"),
+            CoverageMessage("g", "1", "export", "r", "2026-11-26T09:00:00+08:00", "2026-11-26T09:01:00+08:00", "heard", "none"),
+            CoverageMessage("g", "2", "export", "r", "2026-11-26T09:01:00+08:00", "2026-11-26T09:02:00+08:00", "observed", "none"),
+            CoverageMessage("g", "3", "export", "r", "2026-11-26T09:02:00+08:00", "2026-11-26T09:03:00+08:00", "reported", "none"),
         ]
         self.assertEqual(worst_confidence(msgs), "reported")
         self.assertEqual(worst_confidence(msgs[:2]), "observed")
@@ -230,7 +231,8 @@ class DedupeAndCoverageTests(unittest.TestCase):
 class HonestOutputTests(unittest.TestCase):
     def test_assert_honest_rejects_heard_heading_with_reported(self):
         reported = CoverageMessage(
-            "g", "m1", "export", "fixture", "t", "t", "reported", "none", text="转述",
+            "g", "m1", "export", "fixture", "2026-11-26T09:00:00+08:00",
+            "2026-11-26T09:01:00+08:00", "reported", "none", text="转述",
         )
         with self.assertRaises(AssertionError):
             assert_honest([Section(title="亲耳听到", claimed="heard", messages=[reported])])
@@ -308,6 +310,101 @@ class HonestOutputTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("CI gate ok", result.stdout)
+
+
+class ReviewFixTests(unittest.TestCase):
+    """Jack 11 条审查意见的回归用例；全部合成数据。"""
+
+    def _cov(self, **over):
+        values = dict(
+            group="g-review", platform_id="m1", source_kind="export", source_ref="fixture",
+            sent_at="2026-11-26T09:00:00+08:00", captured_at="2026-11-26T09:01:00+08:00",
+            confidence="reported", addressee="none", content_hash="hash-a", text="合成文本",
+        )
+        values.update(over)
+        return CoverageMessage(**values)
+
+    def test_empty_strong_section_and_unknown_claim(self):
+        with self.assertRaises(AssertionError):
+            assert_honest([Section(title="亲耳听到", claimed="heard", messages=[])])
+        with self.assertRaises(AssertionError):
+            assert_honest([Section(title="实测", claimed="observed", messages=[])])
+        self.assertIsNone(assert_honest([]))  # 零段落=零承诺
+        with self.assertRaises(ValueError):
+            assert_honest([Section(title="?", claimed="unknown", messages=[self._cov()])])
+
+    def test_allowed_claim_table_self_check(self):
+        self.assertTrue({"heard", "observed", "reported"} <= set(ALLOWED_CLAIM))
+        self.assertTrue(set(ALLOWED_CLAIM) <= set(CONFIDENCE_ORDER))
+        for claim, allowed in ALLOWED_CLAIM.items():
+            self.assertIn(claim, allowed)
+
+    def test_tombstone_rejected_and_downgraded_by_mapping(self):
+        tombstone = self._cov(content_removed=True, confidence="heard")
+        with self.assertRaises(AssertionError):
+            assert_honest([Section(title="亲耳听到", claimed="heard", messages=[tombstone])])
+        model = self._message_for_review(tombstone)
+        model.extra["content_removed"] = True
+        model.extra["confidence"] = "heard"
+        self.assertEqual(to_coverage_message(model).confidence, "reported")
+        model2 = self._message_for_review(tombstone)
+        apply_canonical_fields(model2, source_ref="fixture#1")
+        model2.extra["content_removed"] = True
+        model2.extra["confidence"] = "heard"
+        self.assertEqual(to_coverage_message(model2).confidence, "reported")
+
+    @staticmethod
+    def _message_for_review(cov):
+        from wechat_summary.models import Message
+        return Message(
+            cov.platform_id, cov.group, "合成群", "u-a", "阿梨",
+            datetime.fromisoformat(cov.sent_at), "text", "合成文本",
+            extra={"collection_method": "user_export", "confidence": cov.confidence},
+        )
+
+    def test_message_requires_both_clocks(self):
+        with self.assertRaises(ValueError):
+            self._cov(sent_at="")
+        with self.assertRaises(ValueError):
+            self._cov(captured_at="")
+
+    def test_coverage_zero_and_out_of_range(self):
+        self.assertEqual(coverage("g", DAY.date(), 0, 0, "live_full"), "n/a")
+        self.assertEqual(coverage("g", DAY.date(), 0, 0, "export"), "unknown")
+        with self.assertRaises(ValueError):
+            coverage("g", DAY.date(), 11, 10, "live_full")
+        with self.assertRaises(TypeError):
+            coverage("g", "2026-11-26", 1, 10, "live_full")
+
+    def test_worst_confidence_tail_and_empty(self):
+        pair = [self._cov(confidence="reported"), self._cov(confidence="reconstructed")]
+        self.assertEqual(worst_confidence(pair), "reconstructed")
+        with self.assertRaises(ValueError):
+            worst_confidence([])
+
+    def test_same_key_and_three_way_hash(self):
+        same = merge_messages([self._cov(platform_id="p1"), self._cov(platform_id="p1")])
+        self.assertEqual(len(same.dropped), 1)
+        three = merge_messages([
+            self._cov(platform_id="a"), self._cov(platform_id="b"), self._cov(platform_id="c"),
+        ])
+        self.assertEqual(len(three.duplicates), 2)
+        self.assertTrue(all(m.possible_duplicate for m in three.duplicates))
+
+    def test_evidence_filters_by_day_before_coverage(self):
+        today = self._message_for_review(self._cov(confidence="heard"))
+        tomorrow = self._message_for_review(
+            self._cov(platform_id="m2", sent_at="2026-11-27T09:00:00+08:00", confidence="heard")
+        )
+        apply_canonical_fields(today, source_ref="fixture#1")
+        apply_canonical_fields(tomorrow, source_ref="fixture#2")
+        covs = [to_coverage_message(today), to_coverage_message(tomorrow)]
+        self.assertEqual(len(messages_on_day(covs, DAY.date())), 1)
+        report, _ = build_coverage_report([today, tomorrow], day=DAY.date())
+        item = report.groups["g-review"]
+        self.assertEqual(item["day_messages"], 1)
+        self.assertEqual(item["heard"], 1)
+        self.assertEqual(item["capture_time_known"], False)
 
 
 if __name__ == "__main__":

@@ -28,8 +28,14 @@ from ..models import Message
 from .coverage import (
     ADDRESSEES, CONFIDENCE_ORDER, FULL_SOURCES, SOURCE_KINDS,
     Addressee, Confidence, Cursor, Edge, Gap, MergeResult, Message as CoverageMessage,
-    SourceKind, assert_honest, coverage, gap_for_window, merge_messages, worst_confidence,
+    SourceKind, assert_honest, coverage, gap_for_window, merge_messages, messages_on_day,
+    worst_confidence,
 )
+
+# coverage.Message forbids an empty captured_at. An offline source that never recorded
+# its capture clock gets this explicit sentinel, never the message's sent_at (that would
+# fabricate an audit coordinate).
+UNRECORDED_CAPTURE = "unrecorded"
 
 CANONICAL_FIELDS = (
     "source_kind", "source_ref", "platform_id", "group", "sent_at", "captured_at",
@@ -161,6 +167,10 @@ def canonical_fields(
         extra.get("collection_method"), declared=extra.get("source_kind"),
     )
     confidence, confidence_source = confidence_for(extra)
+    content_removed = bool(extra.get("content_removed") or message.type == "revoke")
+    if content_removed and confidence in ("heard", "observed"):
+        # Tombstone double guard: the event survives, its content is not evidence.
+        confidence, confidence_source = "reported", "tombstone_downgraded"
     platform_id = str(
         extra.get("platform_id") or extra.get("raw_message_id") or message.server_id or message.msg_id
     )
@@ -175,7 +185,7 @@ def canonical_fields(
         "confidence": confidence,
         "addressee": addressee_for(extra, owner_ids=owner_ids, owner_names=owner_names),
         "content_hash": content_hash_for(message),
-        "content_removed": bool(extra.get("content_removed") or message.type == "revoke"),
+        "content_removed": content_removed,
         "possible_duplicate": bool(extra.get("possible_duplicate", False)),
         # 审计用诊断字段，不属于 canonical 十项，但让冲突可见而不是被吞掉。
         "source_kind_conflict": conflict,
@@ -204,18 +214,22 @@ def to_coverage_message(message: Message) -> CoverageMessage:
     extra = dict(message.extra or {})
     if "source_kind" not in extra:
         extra.update(canonical_fields(message))
+    content_removed = bool(extra.get("content_removed"))
+    confidence = extra.get("confidence") or "reported"
+    if content_removed and confidence in ("heard", "observed"):
+        confidence = "reported"
     return CoverageMessage(
         group=str(extra.get("group") or message.chat_id),
         platform_id=str(extra.get("platform_id") or message.msg_id),
         source_kind=extra.get("source_kind") or "relay",
         source_ref=str(extra.get("source_ref") or "unknown"),
         sent_at=str(extra.get("sent_at") or message.timestamp.isoformat(timespec="seconds")),
-        captured_at=str(extra.get("captured_at") or "") if extra.get("captured_at") else "",
-        confidence=extra.get("confidence") or "reported",
+        captured_at=str(extra["captured_at"]) if extra.get("captured_at") else UNRECORDED_CAPTURE,
+        confidence=confidence,
         addressee=extra.get("addressee") or "none",
         content_hash=str(extra.get("content_hash") or content_hash_for(message)),
         text=message.text,
-        content_removed=bool(extra.get("content_removed")),
+        content_removed=content_removed,
         possible_duplicate=bool(extra.get("possible_duplicate")),
     )
 
@@ -286,6 +300,8 @@ def build_coverage_report(
     groups: dict[str, list[CoverageMessage]] = {}
     for cov in merged.messages:
         groups.setdefault(cov.group, []).append(cov)
+    # coverage() does no filtering: scope the counts to this day/platform clock first.
+    day_messages = messages_on_day(merged.messages, day)
     for group, group_messages in groups.items():
         kinds = sorted({m.source_kind for m in group_messages})
         source_kind = kinds[0] if len(kinds) == 1 else "relay"  # 混合来源不给分母
@@ -293,7 +309,7 @@ def build_coverage_report(
         # 非 live_full 或混合来源的分母不可用：连原始值也不展示，避免被误读成覆盖率。
         if len(kinds) > 1 or source_kind not in FULL_SOURCES:
             sent = None
-        heard = sum(1 for m in group_messages if m.confidence == "heard")
+        heard = sum(1 for m in day_messages if m.group == group and m.confidence == "heard")
         value = coverage(group, day, heard=heard, sent=sent, source_kind=source_kind)
         report.groups[group] = {
             "group": group,
@@ -305,7 +321,8 @@ def build_coverage_report(
             "sent": sent,
             "coverage": value,
             "worst_confidence": worst_confidence(group_messages),
-            "capture_time_known": all(bool(m.captured_at) for m in group_messages),
+            "capture_time_known": all(m.captured_at != UNRECORDED_CAPTURE for m in group_messages),
+            "day_messages": sum(1 for m in day_messages if m.group == group),
         }
         from_ts = str(window_from) if window_from is not None else (
             min((m.sent_at for m in group_messages), default=None)
@@ -317,7 +334,7 @@ def build_coverage_report(
             report.gaps.append(_gap_dict(gap_for_window(
                 group, source_kind, from_ts, to_ts, "not_full_source",
             )))
-        if not all(bool(m.captured_at) for m in group_messages):
+        if not all(m.captured_at != UNRECORDED_CAPTURE for m in group_messages):
             report.gaps.append(_gap_dict(gap_for_window(
                 group, source_kind, from_ts, to_ts, "export_interval_unknown",
             )))
@@ -382,7 +399,9 @@ def build_coverage_report(
             })
 
     report.notes.extend([
-        "coverage 的分母只接受 live_full 来源且调用方显式给出的 sent；其他情况一律 unknown，不估算。",
+        "coverage 的分母只接受 live_full 来源且调用方显式给出的 sent；其他情况一律 unknown，不估算；full 来源显式 sent=0 是 n/a。",
+        f"heard 已按 sent_at（平台时钟）过滤到 {day.isoformat()} 与对应群后再传给 coverage()；sent 必须由调用方按同一天提供。",
+        "tombstone（content_removed）内容不可引用：置信度强制降为 reported，heard/observed 段会被 assert_honest 拒绝。",
         "置信度是消息属性，段落聚合取 min()；一条 reported 会让整段降级。",
         "content_hash 跨主键碰撞只标 possible_duplicate；同主键重复记录在 dropped，不静默丢弃。",
     ])
@@ -422,7 +441,7 @@ def assert_sections_honest(sections: Sequence[Any]) -> None:
 
 __all__ = [
     "CANONICAL_FIELDS", "METHOD_TO_SOURCE_KIND", "UNKNOWN_METHOD_SOURCE_KIND", "GAP_REASON_MAP",
-    "CLAIM_MARKERS", "CoverageReport", "source_kind_for_method", "confidence_for",
+    "CLAIM_MARKERS", "UNRECORDED_CAPTURE", "CoverageReport", "source_kind_for_method", "confidence_for",
     "addressee_for", "content_hash_for", "canonical_fields", "apply_canonical_fields",
     "to_coverage_message", "build_coverage_report", "normalize_gap_reason", "claim_from_title",
     "sections_for_output", "assert_sections_honest", "section_claims_from_config",

@@ -98,7 +98,7 @@ python -m wechat_summary ask person --name 阿梨 --source-qq-jsonl examples/qq-
 | `qq_nt` | NTQQ **已解密明文**副本，`source.path` 指向 `nt_msg.db`，可选 `source.group_info_path`；只支持有限群消息，不含取钥/解密 |
 | `qq_official_events` | 已导出的官方网关事件 JSON/JSONL（含 `GROUP_MESSAGE_CREATE`），离线读取并审计缺口；不联网、不核实权限，不代表实时全量覆盖 |
 
-`brief` 与 `ask` 的 JSON 输出包含 `coverage` 段（每个 `coverage(group, day)` 项与缺口列表）。分母缺失恒为 `unknown`，不得按已收消息数估算；出稿前 `assert_honest` 会拒绝标题承诺高于段内最弱消息的结果。字段映射与口径见 `docs/qq-support.md`。
+`brief` 与 `ask` 的 JSON 输出包含 `coverage` 段（每个 `coverage(group, day)` 项与缺口列表）。分母缺失恒为 `unknown`（不知道），full 来源显式零消息为 `n/a`（确实没有），不得按已收消息数估算；出稿前 `assert_honest` 会拒绝标题承诺高于段内最弱消息的结果。字段映射与口径见 `docs/qq-support.md`。
 
 命令行可分别用 `--source-qq-jsonl PATH`、`--source-qq-nt PATH`、`--source-qq-official-events PATH` 和 `--group-info PATH` 临时覆盖配置。所有数据库都以 SQLite `mode=ro` 打开并设置 `PRAGMA query_only`。QQ 原始加密库和未识别字段会被拒绝，真实版本验证与官方 Bot 权限边界见 `docs/qq-support.md`。
 
