@@ -32,11 +32,6 @@ from .coverage import (
     worst_confidence,
 )
 
-# coverage.Message forbids an empty captured_at. An offline source that never recorded
-# its capture clock gets this explicit sentinel, never the message's sent_at (that would
-# fabricate an audit coordinate).
-UNRECORDED_CAPTURE = "unrecorded"
-
 CANONICAL_FIELDS = (
     "source_kind", "source_ref", "platform_id", "group", "sent_at", "captured_at",
     "confidence", "addressee", "content_hash", "content_removed", "possible_duplicate",
@@ -224,7 +219,8 @@ def to_coverage_message(message: Message) -> CoverageMessage:
         source_kind=extra.get("source_kind") or "relay",
         source_ref=str(extra.get("source_ref") or "unknown"),
         sent_at=str(extra.get("sent_at") or message.timestamp.isoformat(timespec="seconds")),
-        captured_at=str(extra["captured_at"]) if extra.get("captured_at") else UNRECORDED_CAPTURE,
+        # None = the source never recorded a capture clock; never reuse sent_at as a fake one.
+        captured_at=str(extra["captured_at"]) if extra.get("captured_at") else None,
         confidence=confidence,
         addressee=extra.get("addressee") or "none",
         content_hash=str(extra.get("content_hash") or content_hash_for(message)),
@@ -367,15 +363,15 @@ def build_coverage_report(
             "sent": sent,
             "coverage": value,
             "worst_confidence": worst_confidence(group_messages),
-            "capture_time_known": all(m.captured_at != UNRECORDED_CAPTURE for m in group_messages),
+            "capture_time_known": all(m.captured_at is not None for m in group_messages),
         }
         if source_kind not in FULL_SOURCES or sent is None:
             report.gaps.append(_gap_dict(gap_for_window(
                 group, source_kind, from_ts, to_ts, "not_full_source",
             )))
-        if not all(m.captured_at != UNRECORDED_CAPTURE for m in group_messages):
+        if not all(m.captured_at is not None for m in group_messages):
             report.gaps.append(_gap_dict(gap_for_window(
-                group, source_kind, from_ts, to_ts, "export_interval_unknown",
+                group, source_kind, from_ts, to_ts, "capture_time_unknown",
             )))
         media = [m for m in group_messages if m.text.startswith(("[图片]", "[语音]", "[视频]", "[文件]"))]
         if media:
@@ -442,6 +438,7 @@ def build_coverage_report(
         f"本报告的每群字段（messages/heard/possible_duplicates/worst_confidence/capture_time_known/缺口）统一按 {day.isoformat()} 与平台时钟 sent_at 统计；窗口总量只放在 scope.window_messages，不作为任何分母。",
         "heard 排除 possible_duplicate=True 的行；重复证据单列 possible_duplicates，不抬高覆盖率分子。sent 必须由调用方按同一天提供。",
         "tombstone（content_removed）内容不可引用：置信度强制降为 reported，heard/observed 段会被 assert_honest 拒绝。",
+        "captured_at=None 表示来源没有采集时钟：记 capture_time_unknown 缺口，强承诺段由 assert_honest 拒绝。",
         "置信度是消息属性，段落聚合取 min()；一条 reported 会让整段降级。",
         "content_hash 跨主键碰撞只标 possible_duplicate；同主键重复记录在 dropped，不静默丢弃。",
     ])
@@ -481,7 +478,7 @@ def assert_sections_honest(sections: Sequence[Any]) -> None:
 
 __all__ = [
     "CANONICAL_FIELDS", "METHOD_TO_SOURCE_KIND", "UNKNOWN_METHOD_SOURCE_KIND", "GAP_REASON_MAP",
-    "CLAIM_MARKERS", "UNRECORDED_CAPTURE", "CoverageReport", "source_kind_for_method", "confidence_for",
+    "CLAIM_MARKERS", "CoverageReport", "source_kind_for_method", "confidence_for",
     "addressee_for", "content_hash_for", "canonical_fields", "apply_canonical_fields",
     "to_coverage_message", "build_coverage_report", "normalize_gap_reason", "claim_from_title",
     "sections_for_output", "assert_sections_honest", "section_claims_from_config",

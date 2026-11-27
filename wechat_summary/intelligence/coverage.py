@@ -50,7 +50,7 @@ class Message:
     source_kind: SourceKind
     source_ref: str
     sent_at: str  # ISO 8601, platform clock
-    captured_at: str  # ISO 8601, our clock
+    captured_at: str | None  # ISO 8601, our clock; None = the source never recorded one
     confidence: Confidence
     addressee: Addressee
     content_hash: str | None = None
@@ -65,9 +65,15 @@ class Message:
             raise ValueError(f"confidence must be one of {CONFIDENCE_ORDER}, got {self.confidence!r}")
         if self.addressee not in ADDRESSEES:
             raise ValueError(f"addressee must be one of {ADDRESSEES}, got {self.addressee!r}")
-        if not self.sent_at or not self.captured_at:
-            # No capture time means no audit coordinate: the row cannot be traced back to a source.
-            raise ValueError("sent_at and captured_at are required (no evidence without a capture time)")
+        if not self.sent_at:
+            raise ValueError("sent_at is required: a message with no platform clock cannot be placed")
+        if self.captured_at is not None:
+            # A capture time we cannot parse is not an audit coordinate. Unknown is None, not a string
+            # sentinel: a sentinel would satisfy "has a value" while recording nothing.
+            try:
+                datetime.fromisoformat(self.captured_at)
+            except ValueError as error:
+                raise ValueError(f"captured_at must be ISO 8601 or None, got {self.captured_at!r}") from error
 
     @property
     def key(self) -> tuple[str, str, str]:
@@ -95,6 +101,7 @@ class Gap:
         "permission_denied",
         "attachment_unreadable",
         "not_full_source",
+        "capture_time_unknown",
     ]
 
 
@@ -225,6 +232,12 @@ def assert_honest(sections: Sequence[Section]) -> None:
                 raise AssertionError(
                     f"section {section.title!r} claims {section.claimed!r} but carries a tombstone "
                     f"(group={message.group} id={message.platform_id})"
+                )
+            if message.captured_at is None and section.claimed in STRONG_CLAIMS:
+                raise AssertionError(
+                    f"section {section.title!r} claims {section.claimed!r} but the message "
+                    f"(group={message.group} id={message.platform_id}) has no capture time; "
+                    f"'heard' needs a clock, not just a value"
                 )
             if message.confidence not in allowed:
                 raise AssertionError(

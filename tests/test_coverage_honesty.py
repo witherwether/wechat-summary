@@ -196,9 +196,10 @@ class DedupeAndCoverageTests(unittest.TestCase):
         self.assertIsNone(item["sent"])
         self.assertEqual(item["worst_confidence"], "reported")
         self.assertIn("not_full_source", [g["reason"] for g in report.gaps])
-        self.assertIn("export_interval_unknown", [g["reason"] for g in report.gaps])
+        self.assertIn("capture_time_unknown", [g["reason"] for g in report.gaps])
         self.assertTrue(all(g["reason"] in {
             "no_source_during_window", "export_interval_unknown", "db_lag",
+            "capture_time_unknown",
             "permission_denied", "attachment_unreadable", "not_full_source",
         } for g in report.gaps))
         self.assertEqual(coverage("g", DAY.date(), heard=1, sent=10, source_kind="export"), "unknown")
@@ -362,11 +363,24 @@ class ReviewFixTests(unittest.TestCase):
             extra={"collection_method": "user_export", "confidence": cov.confidence},
         )
 
-    def test_message_requires_both_clocks(self):
+    def test_message_clock_validation(self):
         with self.assertRaises(ValueError):
             self._cov(sent_at="")
         with self.assertRaises(ValueError):
             self._cov(captured_at="")
+        with self.assertRaises(ValueError):
+            self._cov(captured_at="unrecorded")
+        self.assertIsNone(self._cov(captured_at=None).captured_at)  # unknown is None, allowed
+
+    def test_missing_capture_clock_blocks_strong_claims_only(self):
+        unknown = self._cov(captured_at=None, confidence="heard")
+        with self.assertRaises(AssertionError):
+            assert_honest([Section(title="亲耳听到", claimed="heard", messages=[unknown])])
+        with self.assertRaises(AssertionError):
+            assert_honest([Section(title="实测", claimed="observed", messages=[unknown])])
+        self.assertIsNone(assert_honest([
+            Section(title="LATER｜留待后续摘要", claimed="reported", messages=[unknown]),
+        ]))
 
     def test_coverage_zero_and_out_of_range(self):
         self.assertEqual(coverage("g", DAY.date(), 0, 0, "live_full"), "n/a")

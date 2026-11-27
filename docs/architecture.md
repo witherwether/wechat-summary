@@ -67,7 +67,7 @@ decrypted_dir          json / jsonl            qq_nt        qq_official_events
 - `intelligence/memory.py`：证据型画像条目，可查询、纠正、停用、删除；兴趣候选与事实分开。
 - `intelligence/triage_state.py`：处理账本，`delivered` / `read` / `completed` 三态分离，紧急项未 completed 就留在未完成清单。
 - `intelligence/conversation.py`：引用图优先、时间/语义兜底的话题结构；取消/延期按证据更新，跨话题的公共 @ 前缀不作为关键词。
-- `intelligence/coverage.py`：与总线工件 `C:/Users/ASUS/.mingle/agent-bus/artifacts/coverage.py` **逐字一致**（sha256 `c7781db90d7ec6fbb7a0b3054b0a74bbaac32ce529f4ac0e7bba89c6ea0b3e90`），来源为 2026-11-27 Jack Kilby ↔ Allen Dulles 总线约定及 11 条审查意见；本文件不含 I/O，来源说明写在这里而不是在代码里另起一份版本。
+- `intelligence/coverage.py`：与总线工件 `C:/Users/ASUS/.mingle/agent-bus/artifacts/coverage.py` **逐字一致**（sha256 `5f4cd5358d672e15612fe40a26d0f8f733b54e0e437b60b4547a46904998c8d0`），来源为 2026-11-27 Jack Kilby ↔ Allen Dulles 总线约定及 11 条审查意见；本文件不含 I/O，来源说明写在这里而不是在代码里另起一份版本。
 - `intelligence/evidence.py`：把适配器的 `extra` 映射到 canonical 证据字段，执行去重/游标/缺口审计并生成 `coverage` 段；`live_at` 不升级、`confidence` 缺失 fail-closed 到 `reported`。
 - `intelligence/commands.py` 与 `cli.py::ask`：四条离线命令的统一输出骨架，下面单列。
 

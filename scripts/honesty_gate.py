@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import inspect
 import sys
+from typing import get_type_hints
 from datetime import date
 from pathlib import Path
 
@@ -14,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from wechat_summary.intelligence.coverage import (  # noqa: E402
-    ALLOWED_CLAIM, CONFIDENCE_ORDER, Message, Section, assert_honest, coverage,
+    ALLOWED_CLAIM, CONFIDENCE_ORDER, Gap, Message, Section, assert_honest, coverage,
     merge_messages, worst_confidence,
 )
 
@@ -57,6 +58,7 @@ def check_interface() -> None:
     assert set(ALLOWED_CLAIM) <= set(CONFIDENCE_ORDER)
     for claim, allowed in ALLOWED_CLAIM.items():
         assert claim in allowed and set(allowed) <= set(CONFIDENCE_ORDER)
+    assert "capture_time_unknown" in get_type_hints(Gap)["reason"].__args__
 
 
 def check_honesty_gate() -> None:
@@ -98,6 +100,24 @@ def check_honesty_gate() -> None:
         )]),
         "assert_honest accepted a tombstone under a strong claim",
     )
+    # 采集时钟未知：强承诺段拒绝，reported 段允许；None 不是空字符串哨兵。
+    _must_raise(
+        AssertionError,
+        lambda: assert_honest([Section(
+            title="亲耳听到", claimed="heard", messages=[_msg(captured_at=None, confidence="heard")],
+        )]),
+        "assert_honest accepted a heard section with no capture time",
+    )
+    _must_raise(
+        AssertionError,
+        lambda: assert_honest([Section(
+            title="实测", claimed="observed", messages=[_msg(captured_at=None, confidence="observed")],
+        )]),
+        "assert_honest accepted an observed section with no capture time",
+    )
+    assert assert_honest([Section(
+        title="LATER", claimed="reported", messages=[_msg(captured_at=None)],
+    )]) is None
 
 
 def check_coverage_policy() -> None:
@@ -144,6 +164,12 @@ def check_dedupe_and_min() -> None:
         ValueError,
         lambda: _msg(captured_at=""),
         "Message accepted an empty captured_at",
+    )
+    assert _msg(captured_at=None).captured_at is None  # unknown is None, allowed
+    _must_raise(
+        ValueError,
+        lambda: _msg(captured_at="unrecorded"),
+        "Message accepted a non-ISO captured_at sentinel",
     )
 
 
