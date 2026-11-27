@@ -136,14 +136,14 @@ class QqSourceTests(unittest.TestCase):
             encrypted = Path(tmp) / "encrypted.db"
             encrypted.write_bytes(b"not a sqlite database")
             with self.assertRaises(WSError) as ctx:
-                open_source(DEFAULTS, source_qq_nt=str(encrypted))
+                open_source(DEFAULTS, source_qq_nt=str(encrypted), allow_real=True)
             self.assertEqual(ctx.exception.code, "database_unreadable")
             unknown = Path(tmp) / "unknown.db"
             con = sqlite3.connect(unknown)
             con.execute("CREATE TABLE group_msg_table (wrong_column TEXT)")
             con.close()
             with self.assertRaises(WSError) as ctx:
-                open_source(DEFAULTS, source_qq_nt=str(unknown))
+                open_source(DEFAULTS, source_qq_nt=str(unknown), allow_real=True)
             self.assertEqual(ctx.exception.code, "schema_unrecognized")
 
     def test_neutral_jsonl_source_scope(self):

@@ -198,6 +198,21 @@ source:
 
 `doctor` 的 `coverage` 段给出：去重键（`平台|bot|群 OpenID|消息 ID`）、接受/重复/重叠补采计数、被忽略的社区事件名、逐群游标、缺口列表、最近来源健康状态和字段缺失降级列表。缺口和降级**不会**被写成“已覆盖”。同名不同人、跨群同消息 ID、断线重连后重叠补采、字段缺失均由合成测试覆盖。
 
+## 三层采集语义与 NTQQ 仅统计路径
+
+三层不能互相冒充：**本地库原始行 = `observed`**（本人账号的磁盘副本，能证明行在库里，不等于平台当时推送给你）；**用户导出/人工转贴 = `reported`**（别人或你事后给出的记录）；**`live_full` = `heard`**（只有平台当时确实推送且能证明全量的来源才可能到这一层）。`assert_honest` 拒绝把 `ntqq_db` 的 `observed` 行放进 `claimed=heard` 的段落；它们可以进 `observed` 或 `reported` 段。`coverage(group, day)` 对 `ntqq_db` 永远是 `unknown`，磁盘副本不能当分母。**正文是否入库/导出需要 fortuna 单独授权**；本节的实现默认不导出正文。
+
+`ntqq_db` 适配器写入的 canonical 字段：`source_kind=ntqq_db`、`confidence=observed`、`source_ref=qq_nt:<文件>:rowid:<rowid>`、`sent_at=` 数据库 `40050` 时间、`captured_at=` 本次读取时间。两者绝不互相冒充：数据库没给时间时 `sent_at=null` 并记 `sent_time_unknown` 缺口；读取时间缺失记 `capture_time_unknown`。同名不同人按成员 ID 分开，跨群同平台消息 ID 不合并；无时间戳行保留为证据但排组内最后、不计入当天统计。
+
+仅统计（不导出正文）：
+
+```bash
+python wechat_summary.py doctor  --source-qq-nt D:/safe-export/synthetic_nt_msg.db --stats-only --json
+python wechat_summary.py list-chats --source-qq-nt D:/safe-export/synthetic_nt_msg.db --stats-only --json
+```
+
+`doctor` 的 `stats` 段给出表结构、逐表计数、消息条数、最早/最晚时间和缺口（`sent_time_unknown` / `not_full_source`）；`list-chats` 只列群元数据。该模式把 `text` 置空并清除 URL 与引用正文，输出里 `text_exported=false`。真实 NTQQ 库路径默认拒绝，只有 fortuna 明确授权并显式加 `--allow-real-nt-db` 才接受；未授权时只处理合成夹具（文件名含 `synthetic`）。本仓库不取钥、不解密、不读进程内存。
+
 ## 30 秒喂一批：粘贴/导出转 qq_jsonl（`relay`）
 
 你进得去、bot 进不去的群，用这条本地命令把文字变成可归档的统一格式。只读你显式给的文本（stdin 或 `--file`），不登录、不联网、不读聊天库；数据一律 `reported`/转述，绝不写成实时全群监听。

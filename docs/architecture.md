@@ -87,6 +87,10 @@ decrypted_dir          json / jsonl            qq_nt        qq_official_events
 
 程序只记录发言数、出现时间、会话和证据 ID，不根据几个关键词推断人格。`personality`、`speech_habits` 和 `relationship_to_owner` 留给后续 Agent 在充分证据下更新，并默认低置信度。这样避免把“发言多”伪造成可靠心理画像。
 
+## 三层采集语义（本地库 / 导出转贴 / 实时）
+
+`observed` 只表示行来自本人账号的本地明文库副本，不等于平台当时推送（`heard`）；`reported` 表示用户导出或人工转贴；`heard` 只能由能证明全量的 `live_full` 来源承担。`assert_honest` 拒绝 `ntqq_db` 的 observed 行出现在 `claimed=heard` 的段里；`coverage` 对 `ntqq_db` 永远 `unknown`。`ntqq_db` 的 `source_ref` 用 SQLite rowid，`sent_at` 取数据库时间、`captured_at` 取读取时间，互不相借；正文是否入库/导出需 fortuna 单独授权。`doctor` / `list-chats --stats-only` 只输出表结构、表数、消息数、时间范围和缺口，`text` 置空；真实库默认拒绝，需显式 `--allow-real-nt-db` 授权。
+
 ## 证据和可信度
 
 - **归属**：每条简报项都有发送者 ID/显示名、会话 ID/名称、时间和消息 ID。

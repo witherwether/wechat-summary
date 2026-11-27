@@ -232,6 +232,8 @@ python wechat_summary.py brief --source-qq-jsonl examples/qq-neutral.jsonl \
 
 `brief.json` 完整保存每条消息的分流和证据；`brief.md` 默认最多展开 100 条 LATER。已有输出文件时拒绝覆盖。官方事件导出可改用 `--source-qq-official-events examples/qq-official-events.jsonl`。NTQQ 明文副本用法、事件导出格式、隐私风险和真实环境验证步骤见 [docs/qq-support.md](docs/qq-support.md)，分层设计见 [docs/architecture.md](docs/architecture.md)。
 
+三层采集语义：本地库原始行 `observed`、导出/转贴 `reported`、只有能证明全量的 `live` 才是 `heard`；`ntqq_db` 覆盖率恒为 `unknown`。`doctor` / `list-chats` 的 `--stats-only` 只出表结构、计数、时间与缺口，不导出正文；真实库路径默认拒绝。详见 [docs/qq-support.md](docs/qq-support.md)。
+
 ## 把粘贴/导出文字转成可归档数据（`relay`）
 
 你进得去但 bot 进不去的群，用 `relay` 把 `群名 | 发言人 | 时间 | 正文` 或 QQ/微信导出 TXT 转成 `qq_jsonl`，再喂给 `brief` / `ask`。全部离线，`source_kind=relay|export`、`confidence=reported`，无显式 `@` 标记时 `addressee=none`；不能解析的行逐行报出，`--out` 不覆盖已有文件。三步照做与字段口径见 [docs/qq-support.md](docs/qq-support.md) 的「30 秒喂一批」。
@@ -275,7 +277,7 @@ python -m unittest discover -s tests
 python scripts/honesty_gate.py   # coverage / assert_honest 契约门禁
 ```
 
-共 190 个离线测试，覆盖消息解析、群昵称、时间窗、统计、语义稿校验、8 种主题在多种场景下的渲染、端到端流程、接入流程、定时任务，以及 NOW/LATER、证据归属、QQ JSONL、NTQQ 明文 SQLite/Protobuf fixture、官方事件导出覆盖审计和加密库拒绝；另有 8 个审查回归用例钉住空强承诺、tombstone、三路同 hash 传播和 coverage 边界；新增的四条 `ask` 命令测试覆盖输出结构、证据归属、候选兴趣不固化、三态分离、取消/延期按证据更新与语音/图片/文件缺口。测试全部使用合成数据，不会定位或读取真实聊天数据库。
+共 196 个离线测试，覆盖消息解析、群昵称、时间窗、统计、语义稿校验、8 种主题在多种场景下的渲染、端到端流程、接入流程、定时任务，以及 NOW/LATER、证据归属、QQ JSONL、NTQQ 明文 SQLite/Protobuf fixture、官方事件导出覆盖审计和加密库拒绝；另有 8 个审查回归用例钉住空强承诺、tombstone、三路同 hash 传播和 coverage 边界；新增的四条 `ask` 命令测试覆盖输出结构、证据归属、候选兴趣不固化、三态分离、取消/延期按证据更新与语音/图片/文件缺口。测试全部使用合成数据，不会定位或读取真实聊天数据库。
 
 ## 技术栈
 

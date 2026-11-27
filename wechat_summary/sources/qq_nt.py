@@ -207,12 +207,28 @@ class QqNtSource(Source):
     type_name = "qq_nt"
     platform = "qq"
 
-    def __init__(self, path: str, *, tz, me=None, group_info_path: str | None = None):
+    def __init__(
+        self, path: str, *, tz, me=None, group_info_path: str | None = None,
+        stats_only: bool = False, allow_real: bool = False,
+    ):
         super().__init__(tz=tz, me=me)
         self.path = Path(path).expanduser()
+        self._group_info_path_arg = Path(group_info_path).expanduser() if group_info_path else None
+        # 未获 fortuna 单独授权时只接受合成夹具；真实库路径必须显式开启。
+        if not allow_real and (
+            "synthetic" not in self.path.name.lower()
+            or (self._group_info_path_arg and "synthetic" not in self._group_info_path_arg.name.lower())
+        ):
+            raise WSError(
+                "real_db_not_authorized",
+                "只接受合成夹具；真实 NTQQ 库需 fortuna 单独授权并显式传 --allow-real-nt-db",
+                hint="先用合成 fixture 验证结构与计数；不要在生产库上试探字段含义。",
+            )
+        self.stats_only = bool(stats_only)
+        self._read_at = datetime.now(tz).isoformat(timespec="seconds")
         _check_plain_sqlite(self.path)
         self._con = _connect_ro(self.path)
-        self._group_info_path = Path(group_info_path).expanduser() if group_info_path else None
+        self._group_info_path = self._group_info_path_arg
         self._group_info: sqlite3.Connection | None = None
         if self._group_info_path:
             _check_plain_sqlite(self._group_info_path)
@@ -328,11 +344,13 @@ class QqNtSource(Source):
     def messages(self, chat: Chat, since: datetime, until: datetime) -> list[Message]:
         code = self._where_chat(chat)
         members = self.members(chat.id)
-        columns = ["40001", "40003", "40020", "40021", "40050", "40800", *self._select_columns]
+        # rowid 是 source_ref；不是消息正文，也不是平台消息 ID。
+        columns = ["rowid", "40001", "40003", "40020", "40021", "40050", "40800", *self._select_columns]
         selected = ", ".join(f'"{c}"' for c in columns)
         sql = (
             f'SELECT {selected} FROM group_msg_table WHERE "40021" = ? '
-            'AND "40050" >= ? AND "40050" < ? ORDER BY "40050", "40003", "40001"'
+            'AND (("40050" >= ? AND "40050" < ?) OR "40050" IS NULL OR "40050" = 0) '
+            'ORDER BY "40050", "40003", "40001"'
         )
         result: list[Message] = []
         for row in self._con.execute(sql, (code, int(since.timestamp()), int(until.timestamp()))):
@@ -345,10 +363,29 @@ class QqNtSource(Source):
             nick = str(values.get("40093") or "").strip()
             sender_name = card or nick or (member.display() if member else "") or qq or uid or "未知成员"
             mtype, text, extra = parse_qq_body(values.get("40800"))
+            raw_ts = values.get("40050")
+            # 没有数据库时间就是 None，绝不用读取时间 captured_at 冒充平台时间。
+            sent_at = (
+                datetime.fromtimestamp(int(raw_ts), timezone.utc).astimezone(self.tz).isoformat(timespec="seconds")
+                if raw_ts not in (None, 0) else None
+            )
+            ts = datetime.fromisoformat(sent_at) if sent_at else datetime.fromtimestamp(0, timezone.utc)
+            if self.stats_only:
+                # 仅统计：保留类型/成员/时间/缺口，正文和引用文本一律不输出。
+                text = ""
+                extra.pop("urls", None)
+                extra.pop("url", None)
+                quote = extra.get("quote")
+                if isinstance(quote, dict):
+                    quote.pop("text", None)
+                extra["text_redacted"] = True
             extra.update({
                 "platform": "qq",
                 "collection_method": "ntqq_plaintext_copy",
                 "evidence_quality": "observed",
+                "confidence": "observed",
+                "captured_at": self._read_at,
+                "sent_at": sent_at,
                 "chat_kind": "group",
                 "qq_seq": values.get("40003"),
                 "qq_msg_type": values.get("40011"),
@@ -361,7 +398,6 @@ class QqNtSource(Source):
             raw_id = str(values.get("40001") or "")
             seed = f"{chat.id}|{raw_id}|{values.get('40003')}|{values.get('40050')}"
             msg_id = "n" + hashlib.sha1(seed.encode("utf-8")).hexdigest()[:12]
-            ts = datetime.fromtimestamp(int(values.get("40050") or 0), timezone.utc).astimezone(self.tz)
             message = Message(
                 msg_id=msg_id,
                 chat_id=chat.id,
@@ -379,10 +415,12 @@ class QqNtSource(Source):
             # ntqq_plaintext_copy → ntqq_db；离线副本没有逐条采集时间，captured_at 留空。
             apply_canonical_fields(
                 message,
-                source_ref=f"qq_nt:{self.path.name}:{raw_id or msg_id}",
+                source_ref=f"qq_nt:{self.path.name}:rowid:{values.get('rowid')}",
                 owner_ids=self.me.get("ids") or (),
                 owner_names=self.me.get("names") or (),
             )
+            # canonical_fields 从模型时间戳写 sent_at；无数据库时间时必须改回 None。
+            extra["sent_at"] = sent_at
             result.append(message)
         # 若引用目标也在本时间窗内，补齐可验证的被回复人。
         by_seq = {str(m.extra.get("qq_seq")): m for m in result if m.extra.get("qq_seq") is not None}
@@ -404,6 +442,45 @@ class QqNtSource(Source):
         row = self._con.execute('SELECT MIN("40050") FROM group_msg_table WHERE "40050" > 0').fetchone()
         return datetime.fromtimestamp(int(row[0]), timezone.utc).astimezone(self.tz) if row and row[0] else None
 
+    def stats(self) -> dict[str, Any]:
+        """仅统计：表结构、表数、消息数、时间范围和缺口；绝不返回正文。"""
+        tables = [
+            str(row[0]) for row in self._con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+            ) if not str(row[0]).startswith("sqlite_")
+        ]
+        counts: dict[str, int] = {}
+        schema: dict[str, list[dict[str, Any]]] = {}
+        for table in tables:
+            counts[table] = int(self._con.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0])
+            schema[table] = [
+                {"name": str(row[1]), "type": str(row[2])}
+                for row in self._con.execute(f'PRAGMA table_info("{table}")')
+            ]
+        total = counts.get("group_msg_table", 0)
+        undated = int(self._con.execute(
+            'SELECT COUNT(*) FROM group_msg_table WHERE "40050" IS NULL OR "40050" = 0'
+        ).fetchone()[0])
+        latest, earliest = self.latest_time(), self.earliest_time()
+        gaps: list[dict[str, Any]] = []
+        if undated:
+            gaps.append({"reason": "sent_time_unknown", "count": undated})
+        gaps.append({"reason": "not_full_source", "count": total})
+        return {
+            "source_kind": "ntqq_db",
+            "confidence": "observed",
+            "stats_only": self.stats_only,
+            "text_exported": False,
+            "tables": tables,
+            "table_counts": counts,
+            "table_schema": schema,
+            "messages": total,
+            "undated_messages": undated,
+            "earliest": earliest.isoformat(timespec="seconds") if earliest else None,
+            "latest": latest.isoformat(timespec="seconds") if latest else None,
+            "gaps": gaps,
+        }
+
     def doctor(self) -> dict[str, Any]:
         latest, earliest = self.latest_time(), self.earliest_time()
         count = self._con.execute("SELECT COUNT(*) FROM group_msg_table").fetchone()[0]
@@ -419,10 +496,13 @@ class QqNtSource(Source):
             "earliest": earliest.isoformat(timespec="seconds") if earliest else None,
             "latest": latest.isoformat(timespec="seconds") if latest else None,
             "validated_columns": sorted(REQUIRED_COLUMNS),
+            "stats": self.stats(),
             "warnings": [
                 "仅读取已解密的明文副本；本仓库不取钥、不解密、不访问 QQ 进程",
                 "当前仅验证 group_msg_table 常见文本/媒体/引用段；私聊和全部富媒体尚未覆盖",
                 "字段按公开 9.9.27/9.9.36 资料实现；其他版本必须先做合成 fixture 复核",
                 "离线副本可能落后或缺少未同步消息；WAL 快照应由用户选择的可信工具处理",
+                "本地库原始行是 observed，不是亲耳听到；导出/转贴是 reported，只有 live_full 才可能算 heard",
+                "正文是否入库/导出需 fortuna 单独授权；stats 模式不返回任何正文",
             ],
         }

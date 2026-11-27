@@ -116,6 +116,10 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("doctor", help="检查数据源可读性、覆盖范围与配置")
     _add_common(p)
     _add_source(p)
+    p.add_argument("--stats-only", action="store_true",
+                   help="NTQQ 库只统计表结构/计数/时间/缺口，不导出正文")
+    p.add_argument("--allow-real-nt-db", action="store_true",
+                   help="显式授权读取真实 NTQQ 库路径；默认只接受合成夹具")
 
     p = sub.add_parser("refresh", help="调用配置中的外部解密命令刷新明文镜像")
     _add_common(p)
@@ -126,6 +130,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--filter", default="", help="按关键词过滤群名/备注/ID")
     p.add_argument("--limit", type=int, default=50)
     p.add_argument("--all-chats", action="store_true", help="同时列出私聊（默认只列群聊）")
+    p.add_argument("--stats-only", action="store_true", help="NTQQ 库只统计，不导出正文")
+    p.add_argument("--allow-real-nt-db", action="store_true", help="显式授权真实 NTQQ 库路径")
 
     p = sub.add_parser("prepare", help="取数、统计并生成供 Agent 阅读的素材包")
     _add_common(p)
@@ -199,6 +205,8 @@ def _source_overrides(args: argparse.Namespace) -> dict[str, Any]:
         "source_qq_official_events": getattr(args, "source_qq_official_events", None),
         "group_info": getattr(args, "group_info", None),
         "account": getattr(args, "account", None),
+        "stats_only": bool(getattr(args, "stats_only", False)),
+        "allow_real": bool(getattr(args, "allow_real_nt_db", False)),
     }
 
 

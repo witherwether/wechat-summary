@@ -117,7 +117,8 @@ class FieldMappingTests(unittest.TestCase):
                 chats = source.list_chats()
                 msgs = source.messages(chats[0], SINCE, UNTIL)
                 self.assertEqual(len(msgs), 1)
-                self.assertEqual(msgs[0].extra["confidence"], "reported")
+                # 本地库原始行是 observed（不是 heard，也不是转述）；这是显式语义，不是缺失默认。
+                self.assertEqual(msgs[0].extra["confidence"], "observed")
                 self.assertEqual(msgs[0].extra["source_kind"], "ntqq_db")
                 self.assertEqual(msgs[0].extra["collection_method"], "ntqq_plaintext_copy")
 

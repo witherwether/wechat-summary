@@ -20,6 +20,8 @@ def open_source(
     source_qq_official_events: str | None = None,
     group_info: str | None = None,
     account: str | None = None,
+    stats_only: bool = False,
+    allow_real: bool = False,
 ) -> Source:
     """按配置（命令行参数优先）打开数据源。"""
     from zoneinfo import ZoneInfo
@@ -38,7 +40,10 @@ def open_source(
     if source_qq_nt:
         from .qq_nt import QqNtSource
 
-        return QqNtSource(source_qq_nt, tz=tz, me=me, group_info_path=group_info)
+        return QqNtSource(
+            source_qq_nt, tz=tz, me=me, group_info_path=group_info,
+            stats_only=stats_only, allow_real=allow_real,
+        )
     if source_qq_official_events:
         from .qq_official_events import QqOfficialEventSource
 
@@ -68,7 +73,10 @@ def open_source(
 
         if not src.get("path"):
             raise WSError("source_not_configured", "source.type=qq_nt 但未填写明文副本 source.path")
-        return QqNtSource(src["path"], tz=tz, me=me, group_info_path=src.get("group_info_path") or None)
+        return QqNtSource(
+            src["path"], tz=tz, me=me, group_info_path=src.get("group_info_path") or None,
+            stats_only=stats_only, allow_real=allow_real,
+        )
     if kind == "qq_official_events":
         from .qq_official_events import QqOfficialEventSource
 

@@ -152,6 +152,22 @@ def check_coverage_policy() -> None:
     )
 
 
+def check_ntqq_semantics() -> None:
+    """本地库原始行是 observed：不能撑 heard 段，可以撑 observed/reported 段；分母未知。"""
+    on_disk = _msg(
+        source_kind="ntqq_db", confidence="observed", platform_id="ntqq-row",
+        source_ref="qq_nt:synthetic.db:rowid:7",
+    )
+    _must_raise(
+        AssertionError,
+        lambda: assert_honest([Section(title="亲耳听到", claimed="heard", messages=[on_disk])]),
+        "assert_honest accepted an ntqq_db observed row under a heard claim",
+    )
+    assert assert_honest([Section(title="实测", claimed="observed", messages=[on_disk])]) is None
+    assert assert_honest([Section(title="LATER", claimed="reported", messages=[on_disk])]) is None
+    assert coverage("synthetic-group", DAY, heard=1, sent=10, source_kind="ntqq_db") == "unknown"
+
+
 def check_sent_time_policy() -> None:
     dated = _msg(platform_id="dated", content_hash="hash-dated")
     undated = _msg(platform_id="undated", sent_at=None, content_hash="hash-undated")
@@ -200,6 +216,7 @@ def main() -> None:
     check_honesty_gate()
     check_coverage_policy()
     check_sent_time_policy()
+    check_ntqq_semantics()
     check_dedupe_and_min()
     print("coverage/assert_honest CI gate ok")
 
