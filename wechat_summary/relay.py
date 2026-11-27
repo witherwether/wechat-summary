@@ -22,7 +22,9 @@
 ``sent_time_unknown`` 缺口；截图/采集时钟永远不写进 ``sent_at``。发言人不能
 留空：不猜身份。@ 只认显式 ``to=`` 或与负责人昵称完全一致的 token；OCR
 认错的 @ 标 ``addressee_ocr_degraded`` 并把 addressee 降为 none。没有显式
-``id=`` 时派生键包含行号（有 ``screenshot_seq=`` 时用它取代粘贴文件行号），
+``id=`` 时派生键包含行号（有 ``screenshot_seq=`` 时用它取代粘贴文件行号）；
+``line_no=`` 是截图内物理位置，即使 ``id=`` 抢了 platform_id 也存进 ``ocr_line_no``。
+跨截图 ``id=screen:<hash>`` 会变，同一消息两次截图以 ``possible_duplicate`` 保留待归并。
 所以同一人连发两条字面相同的短消息不会合并；同一行重复粘贴仍按原去重键合并。
 """
 from __future__ import annotations
@@ -70,6 +72,7 @@ class ParsedLine:
     addressee_explicit: bool = False
     addressee_degraded: bool = False
     screenshot_seq: str = ""
+    ocr_line_no: str = ""
     time_anchor: str = ""
 
     @property
@@ -199,6 +202,11 @@ def _screenshot_seq(extras: Sequence[str]) -> str:
     match = re.search(r"\bscreenshot_seq\s*=\s*(\S+)", " ".join(extras), re.I)
     return match.group(1) if match else ""
 
+def _ocr_line_no(extras: Sequence[str]) -> str:
+    """截图内物理行号：与派生的 id= 不同用途，即使 id= 抢了 platform_id 也留档。"""
+    match = re.search(r"\bline_no\s*=\s*(\S+)", " ".join(extras), re.I)
+    return match.group(1) if match else ""
+
 
 def _ocr_addressee(body: str, owner: set[str]) -> tuple[str, bool]:
     """OCR 正文里的 @ 不可靠：只有与负责人昵称完全一致才算数。
@@ -257,6 +265,7 @@ def parse_paste(
             group, sender, stamp, body = (p.strip() for p in parts[:4])
             msg_id, uid, hint = _meta(parts[4:])
             shot_seq = _screenshot_seq(parts[4:]) if ocr_mode else ""
+            ocr_line_no = _ocr_line_no(parts[4:]) if ocr_mode else ""
             time_anchor = ""
             explicit = False
             degraded = False
@@ -299,6 +308,7 @@ def parse_paste(
                 line_no, group, sender, uid, sent_at, body, uid, msg_id, hint,
                 addressee_explicit=explicit, addressee_degraded=degraded,
                 screenshot_seq=shot_seq, ocr_mode=ocr_mode, time_anchor=time_anchor,
+                ocr_line_no=ocr_line_no,
             ))
             continue
         inline = INLINE_RE.match(line)
@@ -349,6 +359,7 @@ def _make_line(
     uid_for_id: str, msg_id: str | None, hint: str,
     *, addressee_explicit: bool = False, addressee_degraded: bool = False,
     screenshot_seq: str = "", ocr_mode: bool = False, time_anchor: str = "",
+    ocr_line_no: str = "",
 ) -> ParsedLine:
     sender_id = str(uid or uid_for_id or "").strip() or _stable_id(f"{group}|{sender}", "u-")
     seed = f"{group}|{sender_id}|{sent_at or 'undated'}|{text[:80]}"
@@ -363,6 +374,7 @@ def _make_line(
         sent_at=sent_at, text=text, platform_id=platform_id, addressee_hint=hint,
         addressee_explicit=addressee_explicit, addressee_degraded=addressee_degraded,
         screenshot_seq=screenshot_seq, time_anchor=time_anchor,
+        ocr_line_no=ocr_line_no,
     )
 
 
@@ -438,6 +450,9 @@ def build_relay(
             extra["addressee_ocr_degraded"] = True
         if ocr_mode and item.screenshot_seq:
             extra["screenshot_seq"] = item.screenshot_seq
+        if ocr_mode and item.ocr_line_no:
+            # id= 决定 platform_id；line_no= 是截图内物理位置，用途不同，单独留档。
+            extra["ocr_line_no"] = item.ocr_line_no
         if item.time_anchor:
             # 原文锚点只作审计证据：不归一化、不进 sent_at。
             extra["time_anchor"] = item.time_anchor

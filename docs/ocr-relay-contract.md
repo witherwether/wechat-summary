@@ -22,6 +22,7 @@
 项目群 | Bob | 2026-11-27 13:21:00 | 我今天在地铁上 | id=evt-2 uid=u-bob
 项目群 | 阿梨 |  | 时间栏没读到，留空 | id=evt-3 uid=u-alice
 项目群 | 阿梨 |  | 好的 | uid=u-alice screenshot_seq=shot-2
+项目群 | 张三 | 09:12 | 跨工具串联那条 | line_no=1 id=screen:a1b2 to=@fortuna
 ```
 
 规则：
@@ -36,7 +37,11 @@
 4. **正文**不能为空。多行正文请拆成多行、各自重复前三个字段；OCR 不应把「时间戳下一行接正文」
    的格式喂给这个模式。
 5. `id=` 是上游消息 ID（有就给，没有就让 relay 生成稳定 ID）；`uid=` 是成员 ID，用于同名不同人。
-   `to=@昵称` 是明确的负责人标记，优先于正文里的 @；`screenshot_seq=` 是可选的截图序号。
+   `to=@昵称` 是明确的负责人标记，优先于正文里的 @；`screenshot_seq=` 是可选的截图序号；
+   `line_no=` 是截图内物理行号，即使 `id=` 抢了 `platform_id` 也单独存进 `ocr_line_no`。
+   `id=screen:<hash>` 是按截图内序号+内容派生的：滚动后换一张截图，同一条消息会得到不同
+   `id`，于是以 `possible_duplicate` 出现两条。这是有意的保守行为——比静默合并安全；归并要
+   人工做，或以后按时间锚点/内容另行处理，本版不改派生规则。
    没有 `id=` 时派生键包含**行号**；有 `screenshot_seq=` 时用它取代粘贴文件的行号（它是 OCR
    行的稳定身份）。所以同一人连发两条「好的」不会合并，而同一 OCR 行重复粘贴（截图序号相同）
    仍按原去重键合并。
@@ -57,7 +62,7 @@
 | 时间（部分锚点） | `sent_at: null`、`time_anchor` = 原文、`time_anchor_note` = 「部分时间，仅作锚点」；`sent_time_unknown: true` | 原文是审计证据，不归一化、不推算日期；`warnings` 记一类 |
 | 时间（留空 / `--:--`） | `sent_at: null`、`sent_time_unknown: true`、记录的 `timestamp: null`；`captured_at` 才是 relay/采集时钟 | 缺口记 `reason=sent_time_unknown`，`messages_on_day` 跳过该行；强承诺段被 `assert_honest` 拒绝 |
 | 正文 | `text`、`content_hash` | 逐行保留 |
-| `id=` / `uid=` / `screenshot_seq=` | `platform_id` / `sender_id` / `screenshot_seq` | 去重键与身份的稳定性来源；无 `id=` 时派生键含粘贴行号，有截图序号则以它为准 |
+| `id=` / `uid=` / `screenshot_seq=` / `line_no=` | `platform_id` / `sender_id` / `screenshot_seq` / `ocr_line_no` | 去重键与身份的稳定性来源；无 `id=` 时派生键含粘贴行号，有截图序号则以它为准；`line_no=` 与派生 id 用途不同，并存 |
 | `to=` 或正文里的 @ | `addressee=me` 仅当昵称与 `--owner-name` 完全一致；`to=` 指向别人记 `other`；其余 `none` | OCR 认错的 @ 不升级为点名，标 `addressee_ocr_degraded: true` 并降为 `none`；@ 整个丢了无法检测，只能保持 `none` |
 
 **截图 captured 时间永不进 `sent_at`。** 无平台时钟的行在本地归档/排序需要一个坐标；relay 模式用
@@ -83,6 +88,7 @@ sent_time_unknown_lines / possible_duplicates / cross_sender_same_text / dropped
 
 > OCR 侧只产出这种文本行：`群名 | 发言人 | 时间 | 正文 [ | id=... uid=... to=... screenshot_seq=...]`。
 > 时间读不出就留空，绝不写截图 captured 时间；`HH:MM` / `MM-DD HH:MM` / `昨天 HH:MM` 只作锚点，原文进 `time_anchor`、`sent_at=null`，不推算日期；`--:--` 按缺失；发言人读不出就报错，不猜身份；无 `id=` 时派生键含行号/截图序号，两条字面相同的短消息不会合并。
+> `line_no=` 即使有 `id=` 也存进 `extra.ocr_line_no`（物理位置 vs 派生 id）；`id=screen:<hash>` 跨截图会变，同一消息两次截图以 possible_duplicate 出现，需人工或按时间锚点归并，暂不改派生规则。
 > 不实现 writer、不抓屏、不读聊天库、不发消息。统一入库走
 > `wechat_summary.py relay --from-ocr`，由它映射成 `qq_jsonl` / `Message.extra`：
 > 空时间 → `sent_at=null` + `sent_time_unknown` 缺口；@ 认错 → `addressee_ocr_degraded`
@@ -92,6 +98,6 @@ sent_time_unknown_lines / possible_duplicates / cross_sender_same_text / dropped
 ## 五、合成测试
 
 `tests/test_ocr_relay.py` 覆盖：时间缺失（含回落 `sent_time_unknown`、不被 captured_at 冒充、
-经 `qq_jsonl` 往返仍为 null）、Jack 的 12 行合成夹具（`tests/fixtures/ocr-screenshot-real.txt`）、部分时间原文锚点、`--:--` 占位、gap 按类聚合、同文不同发言人单列、发言人缺失、群名缺失、同名不同人、跨群同 ID、重复行、
+经 `qq_jsonl` 往返仍为 null）、Jack 的 12 行合成夹具（`tests/fixtures/ocr-screenshot-real.txt`）、跨工具 3 行样本与 `ocr_line_no`、跨截图 id 的 possible_duplicate、部分时间原文锚点、`--:--` 占位、gap 按类聚合、同文不同发言人单列、发言人缺失、群名缺失、同名不同人、跨群同 ID、重复行、
 OCR 认错/@丢失的 addressee 降级、无 `id=` 时相同正文不同行号拆成两条独立消息、同一 OCR 行重复粘贴仍合并、截图序号参与派生键、非 OCR 模式不变、CLI `--from-ocr` 端到端。
 全部文本手写，无抓屏、无真实聊天数据。

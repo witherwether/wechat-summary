@@ -194,6 +194,40 @@ class OcrContractTests(unittest.TestCase):
         self.assertEqual(counts["cross_sender_same_text"], 0)
         self.assertEqual(counts["possible_duplicates"], 0)
 
+    def test_jack_cross_tool_sample_keeps_ocr_line_no(self):
+        text = (
+            "项目群 | 张三 | 09:12 | 早上那个 PR 谁看 | line_no=1 id=screen:a1b2\n"
+            "项目群 | 李四 |  | 我看 | line_no=2 id=screen:c3d4\n"
+            "项目群 | 张三 | 09:20 | @fortuna 你确认下排序规则 | line_no=3 id=screen:e5f6 to=@fortuna\n"
+        )
+        result = ocr(text, source_ref="from_tool.txt")
+        self.assertEqual(result.accepted, 3)
+        self.assertEqual(result.rejected, [])
+        rows = {r["extra"]["platform_id"]: r["extra"] for r in messages_of(result)}
+        self.assertEqual(set(rows), {"screen:a1b2", "screen:c3d4", "screen:e5f6"})
+        self.assertEqual(rows["screen:a1b2"]["ocr_line_no"], "1")
+        self.assertEqual(rows["screen:c3d4"]["ocr_line_no"], "2")
+        self.assertEqual(rows["screen:e5f6"]["ocr_line_no"], "3")
+        self.assertEqual(rows["screen:a1b2"]["time_anchor"], "09:12")
+        self.assertEqual(rows["screen:e5f6"]["time_anchor"], "09:20")
+        self.assertIsNone(rows["screen:a1b2"]["sent_at"])
+        self.assertEqual(rows["screen:e5f6"]["addressee"], "me")
+        self.assertEqual(rows["screen:c3d4"]["source_ref"], "from_tool.txt:2")
+
+    def test_cross_screenshot_ids_are_kept_as_possible_duplicates(self):
+        text = (
+            "项目群 | 张三 | 09:12 | 同一句话 | line_no=1 id=screen:aaa\n"
+            "项目群 | 张三 | 09:12 | 同一句话 | line_no=1 id=screen:bbb\n"
+        )
+        result = ocr(text)
+        self.assertEqual(result.to_dict()["counts"]["written_messages"], 2)
+        self.assertEqual(result.dropped, [])
+        self.assertEqual(result.to_dict()["counts"]["possible_duplicates"], 1)
+        self.assertEqual(result.duplicates[0]["kind"], "same_sender_same_text")
+        self.assertTrue(all(
+            r["extra"]["possible_duplicate"] for r in messages_of(result)[1:]
+        ))
+
     def test_partial_time_formats_keep_raw_anchor(self):
         text = (
             "甲群 | 阿梨 | 09:12 | 只有时分页 | uid=u-a\n"
