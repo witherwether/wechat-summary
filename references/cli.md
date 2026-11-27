@@ -88,6 +88,10 @@ python -m wechat_summary ask person --name 阿梨 --source-qq-jsonl examples/qq-
 
 每次运行新建目录，不覆盖历史。
 
+## 粘贴/导出转档（`relay`）
+
+`python wechat_summary.py relay --file paste.txt --out out.jsonl [--chat 群名] [--source-kind relay|export] [--owner-name 昵称]`：从 `--file` 或 stdin 读文本，写 `qq_jsonl`；`--out` 已存在即拒绝。输出 JSON 给出 `accepted/rejected/possible_duplicates/dropped` 审计。完整示例见 `docs/qq-support.md`。
+
 ## 数据源
 
 | `source.type` | 说明 |

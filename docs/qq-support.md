@@ -198,6 +198,38 @@ source:
 
 `doctor` 的 `coverage` 段给出：去重键（`平台|bot|群 OpenID|消息 ID`）、接受/重复/重叠补采计数、被忽略的社区事件名、逐群游标、缺口列表、最近来源健康状态和字段缺失降级列表。缺口和降级**不会**被写成“已覆盖”。同名不同人、跨群同消息 ID、断线重连后重叠补采、字段缺失均由合成测试覆盖。
 
+## 30 秒喂一批：粘贴/导出转 qq_jsonl（`relay`）
+
+你进得去、bot 进不去的群，用这条本地命令把文字变成可归档的统一格式。只读你显式给的文本（stdin 或 `--file`），不登录、不联网、不读聊天库；数据一律 `reported`/转述，绝不写成实时全群监听。
+
+**方式 A：直接贴极简行。** 每行四项 `群名 | 发言人 | 时间 | 正文`，可选第五项加 `id=消息ID uid=成员ID @某人`。把下面内容存成 UTF-8 的 `D:/safe-export/paste.txt`（文件名自己换），然后跑一条命令：
+
+```
+测试群 | 阿梨 | 2026-11-27 13:20:00 | @fortuna 请今天确认发布窗口
+测试群 | Bob | 2026-11-27 13:21:00 | 普通闲聊
+```
+
+```bash
+python wechat_summary.py relay --file D:/safe-export/paste.txt   --out D:/safe-export/qq-relay-20261127.jsonl --owner-name fortuna --json
+```
+
+**方式 B：QQ/微信导出的 TXT。** 支持 `2026-11-27 13:20:00 阿梨(10001): 正文`、`[2026-11-27 13:20:00] 阿梨: 正文`，以及「时间戳+发言人」独占一行、后面几行是正文的格式：
+
+```bash
+python wechat_summary.py relay --file D:/safe-export/群聊.txt   --out D:/safe-export/qq-export-20261127.jsonl --chat 测试群 --source-kind export --json
+```
+
+然后照常出简报（两条里挑一条）：
+
+```bash
+python wechat_summary.py brief --source-qq-jsonl D:/safe-export/qq-relay-20261127.jsonl   --chats "测试群" --period daily --date 2026-11-27 --json
+python wechat_summary.py ask today --source-qq-jsonl D:/safe-export/qq-relay-20261127.jsonl   --chats "测试群" --date 2026-11-27 --json
+```
+
+输出契约：`source_kind` 为 `relay`（人工转贴，记当前采集时钟）或 `export`（用户导出，采集时钟为 `null`）；`confidence=reported`；没有显式 `@` 负责人标记时 `addressee=none`；`source_ref` 精确到输入行号；`sent_at` 取原文时间、`captured_at` 取转贴时刻，二者不混。去重主键 `(source_kind, group, platform_id)`；重复粘贴只写首条并记入 `dropped`，同文不同主键标 `possible_duplicate` 保留。解析不了的行连同行号和原因列在 `rejected`，不会静默消失。`--out` 已存在直接拒绝覆盖——每批换新文件名。
+
+覆盖上限：导出/转贴的频率就是上限。没贴进来的群、没导出的时间段一律没有证据，不能靠本命令补缺口；带 `live_full`、`live_at`、`confidence=heard` 的来源标记按行拒绝。
+
 ## 证据字段、覆盖率口径与诚实断言
 
 三个 QQ 适配器（`qq_jsonl`、`qq_official_events`、`qq_nt`）在标准化 `Message.extra` 里写入同一组 canonical 字段；旧键（`collection_method`、`evidence_quality`、`mentions`、`quote` 等）全部保留，供旧消费者兼容。

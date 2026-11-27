@@ -99,6 +99,20 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--name", required=True)
     sp.add_argument("--force", action="store_true", help="忽略“已出过/未到月报日期”的判断，重出最新一期")
     sp.add_argument("--dry-run", action="store_true", help="只打印将执行的 Agent 命令与提示词")
+    p = sub.add_parser(
+        "relay",
+        help="把粘贴/导出的聊天文本转成 qq_jsonl（离线、reported，不冒充实时全群监听）",
+    )
+    _add_common(p)
+    p.add_argument("--file", help="输入文本；不填则读 stdin")
+    p.add_argument("--out", required=True, help="输出 qq_jsonl 路径；已存在则拒绝覆盖")
+    p.add_argument("--chat", default="", help="TXT 导出/时间戳行的群名；极简行可自带群名")
+    p.add_argument("--source-kind", choices=("relay", "export"), default="relay",
+                   help="relay=人工转贴（记采集时钟）；export=用户导出文件（采集时钟未知）")
+    p.add_argument("--owner-name", action="append",
+                   help="负责人昵称；只有显式 @ 该昵称才标 addressee=me，可重复")
+    p.add_argument("--now", help=argparse.SUPPRESS)
+
     p = sub.add_parser("doctor", help="检查数据源可读性、覆盖范围与配置")
     _add_common(p)
     _add_source(p)
@@ -194,6 +208,37 @@ def _source_gaps(source) -> list:
     if not callable(audit):
         return []
     return list(getattr(audit(), "gaps", []) or [])
+
+
+def cmd_relay(args, config):
+    from datetime import datetime
+    from pathlib import Path
+    from zoneinfo import ZoneInfo
+
+    from .errors import EXIT_FAIL, EXIT_OK
+    from .relay import build_relay, write_relay
+
+    tz = ZoneInfo(config.get("timezone") or "Asia/Shanghai")
+    if args.file:
+        path = Path(args.file).expanduser()
+        if not path.is_file():
+            raise WSError("source_not_found", f"转贴文本不存在：{path}")
+        text = path.read_text(encoding="utf-8-sig")
+        source_ref = path.name
+    else:
+        # Windows 的默认 stdin 编码可能是 GBK；转贴内容按 UTF-8 显式解码。
+        text = (sys.stdin.buffer.read().decode("utf-8-sig", "replace")
+                if hasattr(sys.stdin, "buffer") else sys.stdin.read())
+        source_ref = "stdin"
+    result = build_relay(
+        text, tz=tz, source_kind=args.source_kind, source_ref=source_ref,
+        owner_names=args.owner_name or (), default_chat=args.chat,
+        captured_at=(datetime.fromisoformat(args.now).astimezone(tz).isoformat(timespec="seconds")
+                     if getattr(args, "now", None) else None),
+    )
+    out = write_relay(result, args.out)
+    payload = result.to_dict(out=out, source_kind=args.source_kind)
+    return payload, EXIT_OK if result.accepted else EXIT_FAIL
 
 
 def cmd_doctor(args, config):
@@ -423,6 +468,7 @@ COMMANDS: dict[str, Callable] = {
     "schedule": cmd_schedule,
     "doctor": cmd_doctor,
     "refresh": cmd_refresh,
+    "relay": cmd_relay,
     "list-chats": cmd_list_chats,
     "prepare": cmd_prepare,
     "brief": cmd_brief,
