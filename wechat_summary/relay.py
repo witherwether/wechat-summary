@@ -50,6 +50,11 @@ BAD_CLAIM_RE = re.compile(
 )
 OCR_AT_RE = re.compile(r"[@＠]([^\s|]+)")
 OCR_AT_TRAIL = "，。！？：；、,.!?:;)）】]”’\""
+# QQ 截图常只给 HH:MM；这类锚点不是平台时钟，保留原文但不进 sent_at。
+PARTIAL_HM_RE = re.compile(r"^\d{1,2}:\d{2}(?::\d{2})?$")
+PARTIAL_MD_HM_RE = re.compile(r"^\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2}(?::\d{2})?$")
+PARTIAL_REL_RE = re.compile(r"^(昨天|今天|前天)(?:\s*\d{1,2}:\d{2}(?::\d{2})?)?$")
+PLACEHOLDER_TIME_RE = re.compile(r"^[-－—:：\s]+$")
 
 
 @dataclass
@@ -65,6 +70,7 @@ class ParsedLine:
     addressee_explicit: bool = False
     addressee_degraded: bool = False
     screenshot_seq: str = ""
+    time_anchor: str = ""
 
     @property
     def sent_time_unknown(self) -> bool:
@@ -84,6 +90,7 @@ class RelayResult:
     dropped: list[dict[str, Any]] = field(default_factory=list)
     groups: list[dict[str, Any]] = field(default_factory=list)
     gaps: list[dict[str, Any]] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
     def to_dict(self, *, out: str | None = None, source_kind: str = "relay") -> dict[str, Any]:
         return {
@@ -96,7 +103,12 @@ class RelayResult:
                 "accepted_lines": self.accepted,
                 "written_messages": sum(1 for r in self.records if r.get("record") == "message"),
                 "rejected_lines": len(self.rejected),
-                "possible_duplicates": len(self.duplicates),
+                "possible_duplicates": sum(
+                    1 for d in self.duplicates if d.get("kind") != "cross_sender_same_text"
+                ),
+                "cross_sender_same_text": sum(
+                    1 for d in self.duplicates if d.get("kind") == "cross_sender_same_text"
+                ),
                 "dropped_duplicates": len(self.dropped),
                 "groups": len(self.groups),
                 "sent_time_unknown_lines": sum(
@@ -106,6 +118,7 @@ class RelayResult:
             },
             "groups": list(self.groups),
             "gaps": list(self.gaps),
+            "warnings": list(self.warnings),
             "rejected": list(self.rejected),
             "possible_duplicates": list(self.duplicates),
             "dropped": list(self.dropped),
@@ -115,6 +128,8 @@ class RelayResult:
                 "无法解析的行逐行列在 rejected，未静默丢弃；重复粘贴按主键去重并记入 dropped。",
                 "addressee 没有显式 @ 负责人标记就是 none，不从正文猜人。",
                 "时间栏留空只在 --from-ocr 下接受：sent_at=null、记 sent_time_unknown 缺口；截图/采集时钟只作归档坐标，绝不冒充 sent_at。",
+                "--:-- 与空时间一样按缺失处理；HH:MM / MM-DD HH:MM / 昨天 HH:MM 只作 time_anchor 锚点，不归一化、不进 sent_at。",
+                "同文不同发言人与同文同一人分开计数：前者进 cross_sender_same_text，后者才是 possible_duplicates；重复粘贴进 dropped。",
                 "OCR 的 @ 只认 to= 或与负责人昵称完全一致的 token；认错的标 addressee_ocr_degraded 并降级为 none。",
                 "导出/转贴的频率就是覆盖上限：没贴进来的消息一律不在数据里，缺口无法靠本命令补齐。",
             ],
@@ -133,6 +148,26 @@ def _parse_time(value: str, tz: tzinfo) -> str | None:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=tz)
     return parsed.isoformat(timespec="seconds")
+
+
+def _classify_time(value: str, tz: tzinfo) -> tuple[str, str | None, str]:
+    """OCR 时间栏分类：返回 (kind, sent_at, time_anchor)。
+
+    full    = 完整日期时间，可作平台时钟；
+    partial = HH:MM / MM-DD HH:MM / 昨天 HH:MM 等无日期锚点，原文保留，sent_at=null；
+    missing = 空栏或 --:-- 占位，sent_at=null；
+    bad     = 真正的乱码，按行拒绝。
+    """
+    anchor = str(value or "").strip().strip("[]").strip()
+    if not anchor or PLACEHOLDER_TIME_RE.fullmatch(anchor):
+        return "missing", None, ""
+    if (PARTIAL_HM_RE.fullmatch(anchor) or PARTIAL_MD_HM_RE.fullmatch(anchor)
+            or PARTIAL_REL_RE.fullmatch(anchor)):
+        return "partial", None, anchor
+    parsed = _parse_time(anchor, tz)
+    if parsed is None:
+        return "bad", None, ""
+    return "full", parsed, ""
 
 
 def _stable_id(seed: str, prefix: str) -> str:
@@ -222,6 +257,7 @@ def parse_paste(
             group, sender, stamp, body = (p.strip() for p in parts[:4])
             msg_id, uid, hint = _meta(parts[4:])
             shot_seq = _screenshot_seq(parts[4:]) if ocr_mode else ""
+            time_anchor = ""
             explicit = False
             degraded = False
             if ocr_mode:
@@ -249,14 +285,20 @@ def parse_paste(
             if not group or not sender or not body:
                 reject(line_no, raw, "极简行需要群名|发言人|时间|正文，字段不能为空")
                 continue
-            sent_at = None if (ocr_mode and not stamp) else _parse_time(stamp, tz)
-            if sent_at is None and not (ocr_mode and not stamp):
-                reject(line_no, raw, "时间无法解析；OCR 时间缺失请留空，不要填截图时间")
-                continue
+            if ocr_mode:
+                kind, sent_at, time_anchor = _classify_time(stamp, tz)
+                if kind == "bad":
+                    reject(line_no, raw, "时间无法解析；OCR 时间缺失请留空，--:-- 也算缺失")
+                    continue
+            else:
+                sent_at = _parse_time(stamp, tz)
+                if sent_at is None:
+                    reject(line_no, raw, "时间无法解析")
+                    continue
             parsed.append(_make_line(
                 line_no, group, sender, uid, sent_at, body, uid, msg_id, hint,
                 addressee_explicit=explicit, addressee_degraded=degraded,
-                screenshot_seq=shot_seq, ocr_mode=ocr_mode,
+                screenshot_seq=shot_seq, ocr_mode=ocr_mode, time_anchor=time_anchor,
             ))
             continue
         inline = INLINE_RE.match(line)
@@ -306,7 +348,7 @@ def _make_line(
     line_no: int, group: str, sender: str, uid: str, sent_at: str | None, text: str,
     uid_for_id: str, msg_id: str | None, hint: str,
     *, addressee_explicit: bool = False, addressee_degraded: bool = False,
-    screenshot_seq: str = "", ocr_mode: bool = False,
+    screenshot_seq: str = "", ocr_mode: bool = False, time_anchor: str = "",
 ) -> ParsedLine:
     sender_id = str(uid or uid_for_id or "").strip() or _stable_id(f"{group}|{sender}", "u-")
     seed = f"{group}|{sender_id}|{sent_at or 'undated'}|{text[:80]}"
@@ -320,7 +362,7 @@ def _make_line(
         line_no=line_no, group=group, sender=sender, sender_id=sender_id,
         sent_at=sent_at, text=text, platform_id=platform_id, addressee_hint=hint,
         addressee_explicit=addressee_explicit, addressee_degraded=addressee_degraded,
-        screenshot_seq=screenshot_seq,
+        screenshot_seq=screenshot_seq, time_anchor=time_anchor,
     )
 
 
@@ -396,6 +438,10 @@ def build_relay(
             extra["addressee_ocr_degraded"] = True
         if ocr_mode and item.screenshot_seq:
             extra["screenshot_seq"] = item.screenshot_seq
+        if item.time_anchor:
+            # 原文锚点只作审计证据：不归一化、不进 sent_at。
+            extra["time_anchor"] = item.time_anchor
+            extra["time_anchor_note"] = "部分时间，仅作锚点"
         if item.sent_time_unknown:
             extra["timestamp_is_capture_not_sent"] = True
         msg_id = f"{gid}-{item.platform_id}"
@@ -419,6 +465,17 @@ def build_relay(
     by_key: dict[tuple[str, str, str], Message] = {}
     for cov, model in zip(covs, models):
         by_key.setdefault(cov.key, model)  # 同主键重复粘贴只写首条
+    # 同文不同主键：按首个同文行的发言人拆成两类，别和重复粘贴混在一起。
+    first_sender_by_hash: dict[str, str] = {}
+    for model in models:
+        first_sender_by_hash.setdefault(model.extra["content_hash"], model.sender_id)
+    dup_kind: dict[tuple[str, str, str], str] = {}
+    for cov in merged.duplicates:
+        sender = by_key[cov.key].sender_id
+        dup_kind[cov.key] = (
+            "cross_sender_same_text" if first_sender_by_hash.get(cov.hash) != sender
+            else "same_sender_same_text"
+        )
     result = RelayResult(accepted=len(parsed), rejected=rejected)
     result.groups = [
         {
@@ -440,6 +497,8 @@ def build_relay(
                 "kind": "group", "member_count": len({m.sender_id for m in models if m.chat_id == group["id"]}),
             })
         model.extra["possible_duplicate"] = cov.key in flagged
+        if dup_kind.get(cov.key) == "cross_sender_same_text":
+            model.extra["cross_sender_same_text"] = True
         payload = model.to_dict()
         payload["record"] = "message"
         payload["chat_id"] = model.chat_id
@@ -450,19 +509,59 @@ def build_relay(
             payload["timestamp"] = None
         result.records.append(payload)
     # 只统计真正写入的行：被同主键去重丢掉的重复粘贴不能把缺口数抬高。
-    undated: dict[str, int] = {}
-    for item in written_items:
-        if item.sent_time_unknown:
-            undated[item.group] = undated.get(item.group, 0) + 1
-    for group, count in sorted(undated.items()):
-        gap = asdict(gap_for_window(group, source_kind, None, None, "sent_time_unknown"))
-        gap["reason_text"] = f"{count} 行 OCR 时间栏留空，无法放到某一天；采集时钟不冒充平台时钟"
-        gap["count"] = count
+    # 缺口按类别聚合：整批无日期锚点一条、缺失时间一条；每行的行号保留在
+    # line_nos/items 里做审计，避免 1000 行生成 1000 条同质 gap。
+    missing = sorted(
+        (item for item in written_items if item.sent_time_unknown and not item.time_anchor),
+        key=lambda item: item.line_no,
+    )
+    if missing:
+        shown_missing = ", ".join(str(item.line_no) for item in missing[:20])
+        gap = asdict(gap_for_window("*", source_kind, None, None, "sent_time_unknown"))
+        gap.update({
+            "kind": "missing_time", "count": len(missing),
+            "line_nos": [item.line_no for item in missing],
+            "groups": sorted({item.group for item in missing}),
+            "items": [
+                {"line_no": item.line_no, "group": item.group, "reason": "时间栏留空或 --:--"}
+                for item in missing
+            ],
+            "reason_text": (
+                f"整批 {len(missing)} 行缺时间（行号 {shown_missing}），无法放到某一天；"
+                "逐行明细见 items"
+            ),
+        })
         result.gaps.append(gap)
+    anchors = sorted(
+        (item for item in written_items if item.time_anchor),
+        key=lambda item: item.line_no,
+    )
+    if anchors:
+        line_nos = [item.line_no for item in anchors]
+        shown = ", ".join(str(n) for n in line_nos[:20]) + ("…" if len(line_nos) > 20 else "")
+        gap = asdict(gap_for_window("*", source_kind, None, None, "sent_time_unknown"))
+        gap.update({
+            "kind": "anchor_no_date", "count": len(anchors), "line_nos": line_nos,
+            "groups": sorted({item.group for item in anchors}),
+            "reason_text": (
+                f"整批锚点无日期：{len(anchors)} 行只有部分时间（行号 {shown}），"
+                "time_anchor 保留原文，不能当平台时钟"
+            ),
+        })
+        result.gaps.append(gap)
+        result.warnings.append(
+            f"部分时间，仅作锚点：{len(anchors)} 行（行号 {shown}）；"
+            "原文存 time_anchor，sent_at=null"
+        )
     result.duplicates = [
         {
             "key": list(c.key), "platform_id": c.platform_id, "source_ref": c.source_ref,
-            "note": "同文不同主键：保留并标 possible_duplicate",
+            "kind": dup_kind.get(c.key, "same_sender_same_text"),
+            "note": (
+                "同文不同发言人：单列 cross_sender_same_text"
+                if dup_kind.get(c.key) == "cross_sender_same_text"
+                else "同文同人不同主键：保留并标 possible_duplicate"
+            ),
         }
         for c in merged.duplicates
     ]

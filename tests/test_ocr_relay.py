@@ -140,6 +140,112 @@ class OcrContractTests(unittest.TestCase):
         self.assertEqual(result.to_dict()["counts"]["sent_time_unknown_lines"], 1)
         self.assertEqual(result.to_dict()["dedupe_key"], "(source_kind, group, platform_id)")
 
+    def test_ocr_partial_times_accepted(self):
+        # Jack 的合成夹具：12 行截图形态文本，无真实聊天内容。
+        fixture = ROOT / "tests" / "fixtures" / "ocr-screenshot-real.txt"
+        text = fixture.read_text(encoding="utf-8-sig")
+        self.assertEqual(len(text.splitlines()), 12)
+        result = ocr(text, source_ref=fixture.name)
+        payload = result.to_dict()
+        counts = payload["counts"]
+        self.assertEqual(counts["accepted_lines"], 12)
+        self.assertEqual(counts["written_messages"], 12)
+        self.assertEqual(counts["rejected_lines"], 0)
+        rows = messages_of(result)
+        self.assertTrue(all(r["extra"]["sent_at"] is None for r in rows))
+        self.assertTrue(all(r["extra"]["confidence"] == "reported" for r in rows))
+        self.assertTrue(all(r["extra"]["timestamp_is_capture_not_sent"] for r in rows))
+        self.assertTrue(all(
+            next(rec for rec in result.records if rec.get("record") == "message"
+                 and rec["msg_id"] == r["msg_id"])["timestamp"] is None
+            for r in rows
+        ))
+        by_line = {int(r["extra"]["source_ref"].rsplit(":", 1)[1]): r["extra"] for r in rows}
+        anchors = {n: x["time_anchor"] for n, x in by_line.items() if x.get("time_anchor")}
+        # 夹具期望表写「6 行」，但输入里非完整日期的时间栏共 9 行：全部保留原文。
+        self.assertEqual(len(anchors), 9)
+        self.assertEqual(anchors[1], "09:12")
+        self.assertEqual(anchors[5], "昨天 18:20")
+        self.assertNotIn(":00", anchors[5])
+        self.assertTrue(all(by_line[n]["sent_time_unknown"] for n in (4, 6, 10)))
+        self.assertTrue(all("time_anchor" not in by_line[n] for n in (4, 6, 10)))
+        self.assertEqual(by_line[7]["addressee"], "me")
+        self.assertNotEqual(by_line[7].get("addressee_ocr_degraded"), True)
+        gaps = payload["gaps"]
+        self.assertLessEqual(len(gaps), 2)
+        self.assertGreaterEqual(len(gaps), 1)
+        anchor_gap = next(g for g in gaps if g.get("kind") == "anchor_no_date")
+        self.assertEqual(anchor_gap["count"], 9)
+        self.assertIn("整批锚点无日期", anchor_gap["reason_text"])
+        missing_gap = next(g for g in gaps if g.get("kind") == "missing_time")
+        self.assertEqual(missing_gap["line_nos"], [4, 6, 10])
+        self.assertTrue(any("部分时间，仅作锚点" in w for w in payload["warnings"]))
+        self.assertEqual(payload["counts"]["sent_time_unknown_lines"], 12)
+        # 夹具的 12 行里其实没有同文不同人（第 4 行「好的」、第 6 行「收到」），
+        # 期望表那一栏来自 Jack 的另一份 6 行样本；用两行合成文本单独验这一类。
+        companion = ocr(
+            "项目群 | 张三 |  | 好的 | uid=u-a\n"
+            "项目群 | 李四 |  | 好的 | uid=u-b\n",
+            source_ref="companion.txt",
+        )
+        companion_counts = companion.to_dict()["counts"]
+        self.assertEqual(companion_counts["cross_sender_same_text"], 1)
+        self.assertEqual(companion_counts["possible_duplicates"], 0)
+        self.assertEqual(counts["cross_sender_same_text"], 0)
+        self.assertEqual(counts["possible_duplicates"], 0)
+
+    def test_partial_time_formats_keep_raw_anchor(self):
+        text = (
+            "甲群 | 阿梨 | 09:12 | 只有时分页 | uid=u-a\n"
+            "甲群 | 阿梨 | 11-27 13:20 | 月日加时分页 | uid=u-a\n"
+            "甲群 | 阿梨 | 昨天 18:20 | 相对日加时分页 | uid=u-a\n"
+            "甲群 | 阿梨 | 昨天 | 只有相对日 | uid=u-a\n"
+        )
+        result = ocr(text)
+        self.assertEqual(result.accepted, 4)
+        self.assertEqual(result.rejected, [])
+        by_line = {
+            int(r["extra"]["source_ref"].rsplit(":", 1)[1]): r["extra"]["time_anchor"]
+            for r in messages_of(result)
+        }
+        self.assertEqual(
+            [by_line[n] for n in (1, 2, 3, 4)],
+            ["09:12", "11-27 13:20", "昨天 18:20", "昨天"],
+        )
+        self.assertTrue(all(r["extra"]["sent_at"] is None for r in messages_of(result)))
+
+    def test_placeholder_time_is_missing_and_garbage_is_rejected(self):
+        text = (
+            "甲群 | 阿梨 | --:-- | 占位符 | uid=u-a\n"
+            "甲群 | 阿梨 |  | 空栏 | uid=u-a\n"
+            "甲群 | 阿梨 | 昨天下午随便写 | 真乱码 | uid=u-a\n"
+        )
+        result = ocr(text)
+        self.assertEqual(result.accepted, 2)
+        self.assertEqual([r["line_no"] for r in result.rejected], [3])
+        self.assertEqual(result.to_dict()["counts"]["sent_time_unknown_lines"], 2)
+        gaps = result.to_dict()["gaps"]
+        self.assertEqual(len(gaps), 1)
+        self.assertEqual(gaps[0]["kind"], "missing_time")
+        self.assertEqual(gaps[0]["line_nos"], [1, 2])
+
+    def test_cross_sender_same_text_is_counted_separately(self):
+        text = (
+            "甲群 | 张三 |  | 好的 | uid=u-a\n"
+            "甲群 | 李四 |  | 好的 | uid=u-b\n"
+        )
+        result = ocr(text)
+        self.assertEqual(result.to_dict()["counts"]["written_messages"], 2)
+        counts = result.to_dict()["counts"]
+        self.assertEqual(counts["possible_duplicates"], 0)
+        self.assertEqual(counts["cross_sender_same_text"], 1)
+        self.assertEqual(len(result.duplicates), 1)
+        self.assertEqual(result.duplicates[0]["kind"], "cross_sender_same_text")
+        self.assertTrue(any(
+            r["extra"].get("cross_sender_same_text") for r in messages_of(result)
+        ))
+        self.assertEqual(len(result.dropped), 0)
+
     def test_same_text_different_line_numbers_are_two_messages(self):
         # Jack 的回归：空时间、无 id=、同一人连发两条字面相同的短消息。
         text = (
