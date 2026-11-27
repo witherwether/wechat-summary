@@ -140,6 +140,43 @@ class OcrContractTests(unittest.TestCase):
         self.assertEqual(result.to_dict()["counts"]["sent_time_unknown_lines"], 1)
         self.assertEqual(result.to_dict()["dedupe_key"], "(source_kind, group, platform_id)")
 
+    def test_same_text_different_line_numbers_are_two_messages(self):
+        # Jack 的回归：空时间、无 id=、同一人连发两条字面相同的短消息。
+        text = (
+            "甲群 | 阿梨 |  | 好的 | uid=u-a\n"
+            "甲群 | 阿梨 |  | 好的 | uid=u-a\n"
+            "甲群 | 阿梨 |  | 收到 | uid=u-a\n"
+        )
+        result = ocr(text)
+        self.assertEqual(result.accepted, 3)
+        self.assertEqual(result.rejected, [])
+        rows = messages_of(result)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(len({r["extra"]["platform_id"] for r in rows}), 3)
+        self.assertEqual(len({r["msg_id"] for r in rows}), 3)
+        self.assertEqual(result.dropped, [])
+        self.assertEqual(result.to_dict()["counts"]["sent_time_unknown_lines"], 3)
+
+    def test_same_line_pasted_twice_still_dedupes_by_original_key(self):
+        # 同一截图行重复粘贴：截图序号相同 → 派生键相同 → 按原键合并。
+        line = "甲群 | 阿梨 |  | 好的 | uid=u-a screenshot_seq=shot-7\n"
+        result = ocr(line + line)
+        self.assertEqual(result.accepted, 2)
+        self.assertEqual(len(result.dropped), 1)
+        self.assertEqual(result.to_dict()["counts"]["written_messages"], 1)
+        self.assertEqual(result.to_dict()["dedupe_key"], "(source_kind, group, platform_id)")
+
+    def test_screenshot_seq_also_joins_the_derived_key(self):
+        line = "甲群 | 阿梨 |  | 好的 | uid=u-a"
+        first = ocr(line + "\n", captured_at=CAPTURED)
+        second = ocr(line + " | screenshot_seq=shot-2\n", captured_at=CAPTURED)
+        third = ocr(line + " | screenshot_seq=shot-3\n", captured_at=CAPTURED)
+        id_first = messages_of(first)[0]["extra"]["platform_id"]
+        id_second = messages_of(second)[0]["extra"]["platform_id"]
+        id_third = messages_of(third)[0]["extra"]["platform_id"]
+        self.assertEqual(len({id_first, id_second, id_third}), 3)
+        self.assertEqual(messages_of(second)[0]["extra"]["screenshot_seq"], "shot-2")
+
     def test_ocr_at_errors_degrade_instead_of_guessing_an_addressee(self):
         result = ocr(
             "甲群 | 阿梨 | 2026-11-27 13:20:00 | @fortuna 正常点名 | id=o1 uid=u-a\n"

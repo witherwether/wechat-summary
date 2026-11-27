@@ -21,7 +21,9 @@
 时间栏允许留空（两个竖线相邻），此时 ``sent_at=null`` 并记
 ``sent_time_unknown`` 缺口；截图/采集时钟永远不写进 ``sent_at``。发言人不能
 留空：不猜身份。@ 只认显式 ``to=`` 或与负责人昵称完全一致的 token；OCR
-认错的 @ 标 ``addressee_ocr_degraded`` 并把 addressee 降为 none。
+认错的 @ 标 ``addressee_ocr_degraded`` 并把 addressee 降为 none。没有显式
+``id=`` 时派生键包含行号（有 ``screenshot_seq=`` 时用它取代粘贴文件行号），
+所以同一人连发两条字面相同的短消息不会合并；同一行重复粘贴仍按原去重键合并。
 """
 from __future__ import annotations
 
@@ -62,6 +64,7 @@ class ParsedLine:
     addressee_hint: str = ""
     addressee_explicit: bool = False
     addressee_degraded: bool = False
+    screenshot_seq: str = ""
 
     @property
     def sent_time_unknown(self) -> bool:
@@ -156,6 +159,12 @@ def _explicit_to(extras: Sequence[str]) -> str:
     return match.group(1).lstrip("@＠") if match else ""
 
 
+def _screenshot_seq(extras: Sequence[str]) -> str:
+    """OCR 侧可选的截图序号：同一行号跨截图也能区分，参与派生键。"""
+    match = re.search(r"\bscreenshot_seq\s*=\s*(\S+)", " ".join(extras), re.I)
+    return match.group(1) if match else ""
+
+
 def _ocr_addressee(body: str, owner: set[str]) -> tuple[str, bool]:
     """OCR 正文里的 @ 不可靠：只有与负责人昵称完全一致才算数。
 
@@ -212,6 +221,7 @@ def parse_paste(
             flush_pending(line_no)
             group, sender, stamp, body = (p.strip() for p in parts[:4])
             msg_id, uid, hint = _meta(parts[4:])
+            shot_seq = _screenshot_seq(parts[4:]) if ocr_mode else ""
             explicit = False
             degraded = False
             if ocr_mode:
@@ -246,6 +256,7 @@ def parse_paste(
             parsed.append(_make_line(
                 line_no, group, sender, uid, sent_at, body, uid, msg_id, hint,
                 addressee_explicit=explicit, addressee_degraded=degraded,
+                screenshot_seq=shot_seq, ocr_mode=ocr_mode,
             ))
             continue
         inline = INLINE_RE.match(line)
@@ -295,15 +306,21 @@ def _make_line(
     line_no: int, group: str, sender: str, uid: str, sent_at: str | None, text: str,
     uid_for_id: str, msg_id: str | None, hint: str,
     *, addressee_explicit: bool = False, addressee_degraded: bool = False,
+    screenshot_seq: str = "", ocr_mode: bool = False,
 ) -> ParsedLine:
     sender_id = str(uid or uid_for_id or "").strip() or _stable_id(f"{group}|{sender}", "u-")
-    platform_id = str(msg_id or "").strip() or _stable_id(
-        f"{group}|{sender_id}|{sent_at or 'undated'}|{text[:80]}", "r-",
-    )
+    seed = f"{group}|{sender_id}|{sent_at or 'undated'}|{text[:80]}"
+    if ocr_mode:
+        # OCR 会连发「好的」「收到」这类字面相同的短消息：没有 id= 时行号
+        # 必须参与派生，否则会被同主键去重吃掉。截图序号是 OCR 行的稳定身份：
+        # 有它就取代粘贴文件里的行号，这样同一行重复粘贴仍能按原键合并。
+        seed += f"|shot:{screenshot_seq}" if screenshot_seq else f"|line:{line_no}"
+    platform_id = str(msg_id or "").strip() or _stable_id(seed, "r-")
     return ParsedLine(
         line_no=line_no, group=group, sender=sender, sender_id=sender_id,
         sent_at=sent_at, text=text, platform_id=platform_id, addressee_hint=hint,
         addressee_explicit=addressee_explicit, addressee_degraded=addressee_degraded,
+        screenshot_seq=screenshot_seq,
     )
 
 
@@ -377,6 +394,8 @@ def build_relay(
             extra["addressee_explicit"] = True
         if ocr_mode and item.addressee_degraded:
             extra["addressee_ocr_degraded"] = True
+        if ocr_mode and item.screenshot_seq:
+            extra["screenshot_seq"] = item.screenshot_seq
         if item.sent_time_unknown:
             extra["timestamp_is_capture_not_sent"] = True
         msg_id = f"{gid}-{item.platform_id}"
