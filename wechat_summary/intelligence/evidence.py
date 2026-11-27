@@ -218,7 +218,9 @@ def to_coverage_message(message: Message) -> CoverageMessage:
         platform_id=str(extra.get("platform_id") or message.msg_id),
         source_kind=extra.get("source_kind") or "relay",
         source_ref=str(extra.get("source_ref") or "unknown"),
-        sent_at=str(extra.get("sent_at") or message.timestamp.isoformat(timespec="seconds")),
+        # None = the source never showed a platform clock; never borrow captured_at or
+        # the local model timestamp to fabricate one.
+        sent_at=str(extra["sent_at"]) if extra.get("sent_at") else None,
         # None = the source never recorded a capture clock; never reuse sent_at as a fake one.
         captured_at=str(extra["captured_at"]) if extra.get("captured_at") else None,
         confidence=confidence,
@@ -279,6 +281,8 @@ def _day_bounds(
     """缺口边界用当天的真实时区，不能沿用整个窗口的起止，避免跨天混算。"""
     offset = ""
     for message in messages:
+        if message.sent_at is None:
+            continue
         parsed = datetime.fromisoformat(message.sent_at)
         if parsed.tzinfo is not None:
             delta = parsed.utcoffset() or timedelta(0)
@@ -373,13 +377,29 @@ def build_coverage_report(
             report.gaps.append(_gap_dict(gap_for_window(
                 group, source_kind, from_ts, to_ts, "capture_time_unknown",
             )))
-        media = [m for m in group_messages if m.text.startswith(("[图片]", "[语音]", "[视频]", "[文件]"))]
+        # 没有平台时钟的行不能按天计数，也不能画进媒体缺口的时间轴；缺口在下方按全量行补记。
+        media = [
+            m for m in group_messages
+            if m.sent_at is not None and m.text.startswith(("[图片]", "[语音]", "[视频]", "[文件]"))
+        ]
         if media:
             report.gaps.append(_gap_dict(gap_for_window(
                 group, source_kind,
                 min(m.sent_at for m in media), max(m.sent_at for m in media),
                 "attachment_unreadable",
             )))
+
+    # 无平台时钟的行不属于任何一天，因此不在上面的 day 分组里；仍要写成 Gap 行。
+    undated: dict[str, tuple[str, int]] = {}
+    for cov in merged.messages:
+        if cov.sent_at is not None:
+            continue
+        kind, count = undated.get(cov.group, (cov.source_kind, 0))
+        undated[cov.group] = (kind, count + 1)
+    for group, (kind, count) in undated.items():
+        report.gaps.append(_gap_dict(gap_for_window(
+            group, kind, from_ts, to_ts, "sent_time_unknown",
+        ), reason_text=f"{count} 行没有平台时钟，无法放到某一天"))
 
     for gap in source_gaps:
         gap_map = gap.to_dict() if hasattr(gap, "to_dict") else dict(gap)
@@ -439,6 +459,7 @@ def build_coverage_report(
         "heard 排除 possible_duplicate=True 的行；重复证据单列 possible_duplicates，不抬高覆盖率分子。sent 必须由调用方按同一天提供。",
         "tombstone（content_removed）内容不可引用：置信度强制降为 reported，heard/observed 段会被 assert_honest 拒绝。",
         "captured_at=None 表示来源没有采集时钟：记 capture_time_unknown 缺口，强承诺段由 assert_honest 拒绝。",
+        "sent_at=None 表示来源没有平台时钟：messages_on_day 跳过它、记 sent_time_unknown 缺口，强承诺段由 assert_honest 拒绝；绝不用 captured_at 冒充。",
         "置信度是消息属性，段落聚合取 min()；一条 reported 会让整段降级。",
         "content_hash 跨主键碰撞只标 possible_duplicate；同主键重复记录在 dropped，不静默丢弃。",
     ])

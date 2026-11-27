@@ -239,10 +239,10 @@ python wechat_summary.py ask today --source-qq-jsonl D:/safe-export/qq-relay-202
 | `source_kind` | `live_full` / `live_at` / `export` / `relay` / `ntqq_db` | `user_export`、`official_gateway_event_export` → `export`；`relay` → `relay`；`ntqq_db`、`ntqq_plaintext_copy` → `ntqq_db`；`live_at` 永远是 `live_at`。来源自报的 `source_kind` 只记入 `source_kind_conflict`，不能升级成 `live_full`；未知方式落到 `relay`。 |
 | `confidence` | `heard` / `observed` / `reported` / `reconstructed` | 只有显式合法值生效；缺失或非法一律 `reported`（`confidence_source=default_fail_closed`），绝不默认 `heard`。旧 `evidence_quality` 不再冒充置信度。 |
 | `addressee` | `me` / `other` / `none` | 显式值优先；否则由 `addressed_to_owner` / `addressed_to_bot` / `reply_to_owner` / `mentions` 的结构证据推导；@all 不算点名。 |
-| `platform_id`、`group`、`sent_at`、`captured_at` | 字符串 / `null` | 去重、分组和时间轴；`sent_at` 必填，`captured_at` 非 `null` 时必须可被 `datetime.fromisoformat` 解析，来源没记采集时钟就是 `null`（不是空字符串或哨兵），并记一条 `capture_time_unknown` 缺口。 |
+| `platform_id`、`group`、`sent_at`、`captured_at` | 字符串 / `null` | 去重、分组和时间轴；`sent_at` 是平台时钟、`captured_at` 是我们的采集时钟，两者非 `null` 时都必须可被 `datetime.fromisoformat` 解析，来源没显示/记录就是 `null`（不是空字符串或哨兵）。缺采集时钟记 `capture_time_unknown`，缺平台时钟记 `sent_time_unknown`；绝不互相冒充。 |
 | `content_hash`、`content_removed`、`possible_duplicate` | 字符串 / 布尔 | 同文同 hash；撤回保留 tombstone；跨主键同 hash 标 `possible_duplicate`。 |
 
-去重主键是 `(source_kind, group, platform_id)`：同主键重复保留首条并在 `coverage.dropped` 留下双方键；`content_hash` 撞到不同主键只标 `possible_duplicate` 并保留，绝不静默丢弃。游标按 `source_kind × group` 分开统计，不设全局游标。缺口写成有 `reason` 的 Gap 行（`no_source_during_window` / `export_interval_unknown` / `db_lag` / `permission_denied` / `attachment_unreadable` / `not_full_source` / `capture_time_unknown`）；导出方的自由文本原因保留在 `reason_text`。置信度是消息属性，段落聚合取 `min()`：一条 `reported` 会让整段降级。
+去重主键是 `(source_kind, group, platform_id)`：同主键重复保留首条并在 `coverage.dropped` 留下双方键；`content_hash` 撞到不同主键只标 `possible_duplicate` 并保留，绝不静默丢弃。游标按 `source_kind × group` 分开统计，不设全局游标。缺口写成有 `reason` 的 Gap 行（`no_source_during_window` / `export_interval_unknown` / `db_lag` / `permission_denied` / `attachment_unreadable` / `not_full_source` / `capture_time_unknown` / `sent_time_unknown`）；导出方的自由文本原因保留在 `reason_text`。置信度是消息属性，段落聚合取 `min()`：一条 `reported` 会让整段降级。
 
 `brief.json` / `brief.md` 与四条 `ask` 命令都带 `coverage` 段，按 `coverage(group, day)` 给出每个群当天的覆盖率与缺口。**分母只接受 `live_full` 来源且调用方显式提供的 `sent`**；用户导出、转述、NTQQ 明文副本、`live_at` 一律 `unknown`，连原始 `sent` 都不展示，禁止按已收条数估算。`unknown` 是「不知道」；`live_full` 来源显式报 `sent=0` 是「这天确实没有消息」，返回 `n/a`，两者不得混用。当前仓库没有任何 `live_full` 适配器，所以实际输出恒为 `unknown`。
 
@@ -250,7 +250,7 @@ python wechat_summary.py ask today --source-qq-jsonl D:/safe-export/qq-relay-202
 
 `coverage()` 签名不含消息列表，本身不过滤：`heard` 与 `sent` 必须由调用方先按同一群、同一天（平台时钟 `sent_at`）统计好再传入；`evidence.py` 先用 `messages_on_day` 过滤，并把当天条数写进 `coverage.day_messages`，传错日期的统计无法悄悄通过。
 
-出稿前执行 `assert_honest`：若某个段落标题承诺的采集强度（`claimed`）高于段内最弱消息，就抛 `AssertionError` 拒绝出稿，不降级成警告。标题默认按 `reported` 处理；只有明确写「亲耳听到 / heard」或「实测 / observed」才会提高承诺。空段落只允许 `reported`——强承诺没有证据就拒绝；`assert_honest([])` 允许，零段落即零承诺；未知 `claimed` 是 `ValueError`，不走静默兜底。tombstone（`content_removed`）事件保留但内容不可引用：`evidence.py` 把它的置信度降为 `reported`，`assert_honest` 还会在 heard/observed 段直接拒绝；同理 `captured_at=None` 的消息不能支撑 heard/observed 段（reported 段允许）。策略表 `ALLOWED_CLAIM` 在导入时自检，缺键或非法值直接报错。`brief` 在构建与落盘前各验一次，`ask` 在组装响应前验一次；CI 另跑 `python scripts/honesty_gate.py`，冻结接口并断言上述反向用例。配置可显式提高标题承诺故意做负向测试，但那会让含低置信消息的简报出不了稿。
+出稿前执行 `assert_honest`：若某个段落标题承诺的采集强度（`claimed`）高于段内最弱消息，就抛 `AssertionError` 拒绝出稿，不降级成警告。标题默认按 `reported` 处理；只有明确写「亲耳听到 / heard」或「实测 / observed」才会提高承诺。空段落只允许 `reported`——强承诺没有证据就拒绝；`assert_honest([])` 允许，零段落即零承诺；未知 `claimed` 是 `ValueError`，不走静默兜底。tombstone（`content_removed`）事件保留但内容不可引用：`evidence.py` 把它的置信度降为 `reported`，`assert_honest` 还会在 heard/observed 段直接拒绝；同理 `captured_at=None` 或 `sent_at=None` 的消息都不能支撑 heard/observed 段（reported 段允许）。没有平台时钟的行仍保留为证据、`messages_on_day` 跳过它，去重排序时放在同组最后。策略表 `ALLOWED_CLAIM` 在导入时自检，缺键或非法值直接报错。`brief` 在构建与落盘前各验一次，`ask` 在组装响应前验一次；CI 另跑 `python scripts/honesty_gate.py`，冻结接口并断言上述反向用例。配置可显式提高标题承诺故意做负向测试，但那会让含低置信消息的简报出不了稿。
 
 ## 三条通道，不能互相冒充
 

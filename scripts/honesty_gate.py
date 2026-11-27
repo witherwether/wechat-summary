@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 
 from wechat_summary.intelligence.coverage import (  # noqa: E402
     ALLOWED_CLAIM, CONFIDENCE_ORDER, Gap, Message, Section, assert_honest, coverage,
-    merge_messages, worst_confidence,
+    merge_messages, messages_on_day, worst_confidence,
 )
 
 DAY = date(2026, 11, 27)
@@ -58,7 +58,8 @@ def check_interface() -> None:
     assert set(ALLOWED_CLAIM) <= set(CONFIDENCE_ORDER)
     for claim, allowed in ALLOWED_CLAIM.items():
         assert claim in allowed and set(allowed) <= set(CONFIDENCE_ORDER)
-    assert "capture_time_unknown" in get_type_hints(Gap)["reason"].__args__
+    reasons = get_type_hints(Gap)["reason"].__args__
+    assert "capture_time_unknown" in reasons and "sent_time_unknown" in reasons
 
 
 def check_honesty_gate() -> None:
@@ -118,6 +119,16 @@ def check_honesty_gate() -> None:
     assert assert_honest([Section(
         title="LATER", claimed="reported", messages=[_msg(captured_at=None)],
     )]) is None
+    # 同样：没有平台时钟的消息不能支撑强承诺（reported 段可以）。
+    undated = _msg(sent_at=None, confidence="heard")
+    _must_raise(
+        AssertionError,
+        lambda: assert_honest([Section(title="亲耳听到", claimed="heard", messages=[undated])]),
+        "assert_honest accepted a heard section with no sent_at",
+    )
+    assert assert_honest([Section(
+        title="LATER", claimed="reported", messages=[_msg(sent_at=None)],
+    )]) is None
 
 
 def check_coverage_policy() -> None:
@@ -139,6 +150,17 @@ def check_coverage_policy() -> None:
         lambda: coverage("synthetic-group", "2026-11-27", heard=1, sent=10, source_kind="live_full"),
         "coverage accepted a non-date day",
     )
+
+
+def check_sent_time_policy() -> None:
+    dated = _msg(platform_id="dated", content_hash="hash-dated")
+    undated = _msg(platform_id="undated", sent_at=None, content_hash="hash-undated")
+    assert undated.sent_at is None
+    _must_raise(ValueError, lambda: _msg(sent_at="unrecorded"), "Message accepted a non-ISO sent_at")
+    assert len(messages_on_day([dated, undated], DAY)) == 1
+    # 无时间戳行仍保留为证据，但在组内排最后。
+    merged = merge_messages([undated, dated])
+    assert [m.platform_id for m in merged.messages] == ["dated", "undated"]
 
 
 def check_dedupe_and_min() -> None:
@@ -177,6 +199,7 @@ def main() -> None:
     check_interface()
     check_honesty_gate()
     check_coverage_policy()
+    check_sent_time_policy()
     check_dedupe_and_min()
     print("coverage/assert_honest CI gate ok")
 

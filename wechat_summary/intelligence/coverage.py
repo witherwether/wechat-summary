@@ -49,7 +49,7 @@ class Message:
     platform_id: str
     source_kind: SourceKind
     source_ref: str
-    sent_at: str  # ISO 8601, platform clock
+    sent_at: str | None  # ISO 8601, platform clock; None = the source never showed one (OCR, some exports)
     captured_at: str | None  # ISO 8601, our clock; None = the source never recorded one
     confidence: Confidence
     addressee: Addressee
@@ -65,8 +65,13 @@ class Message:
             raise ValueError(f"confidence must be one of {CONFIDENCE_ORDER}, got {self.confidence!r}")
         if self.addressee not in ADDRESSEES:
             raise ValueError(f"addressee must be one of {ADDRESSEES}, got {self.addressee!r}")
-        if not self.sent_at:
-            raise ValueError("sent_at is required: a message with no platform clock cannot be placed")
+        if self.sent_at is not None:
+            # The capture clock must never stand in for the platform clock: a screenshot time is when we
+            # looked, not when it was said. Unknown stays None and is refused by strong claims below.
+            try:
+                datetime.fromisoformat(self.sent_at)
+            except ValueError as error:
+                raise ValueError(f"sent_at must be ISO 8601 or None, got {self.sent_at!r}") from error
         if self.captured_at is not None:
             # A capture time we cannot parse is not an audit coordinate. Unknown is None, not a string
             # sentinel: a sentinel would satisfy "has a value" while recording nothing.
@@ -102,6 +107,7 @@ class Gap:
         "attachment_unreadable",
         "not_full_source",
         "capture_time_unknown",
+        "sent_time_unknown",
     ]
 
 
@@ -146,7 +152,11 @@ def merge_messages(incoming: Iterable[Message]) -> MergeResult:
             result.duplicates.append(message)
         by_key[message.key] = message
         hash_to_key.setdefault(message.hash, message.key)
-    result.messages = sorted(by_key.values(), key=lambda m: (m.group, m.sent_at, m.platform_id))
+    # Undated rows sort last within their group: they are still evidence, but they cannot be placed.
+    result.messages = sorted(
+        by_key.values(),
+        key=lambda m: (m.group, m.sent_at is None, m.sent_at or "", m.platform_id),
+    )
     return result
 
 
@@ -179,7 +189,12 @@ def coverage(group: str, day: date, heard: int, sent: int | None, source_kind: S
 
 def messages_on_day(messages: Iterable[Message], day: date) -> list[Message]:
     """Filter by the platform clock, not the capture clock. Used to feed `coverage` honestly."""
-    return [m for m in messages if datetime.fromisoformat(m.sent_at).date() == day]
+    # A message with no platform clock cannot be placed on a day; it belongs to a gap, not to a count.
+    return [
+        m
+        for m in messages
+        if m.sent_at is not None and datetime.fromisoformat(m.sent_at).date() == day
+    ]
 
 
 def gap_for_window(
@@ -232,6 +247,12 @@ def assert_honest(sections: Sequence[Section]) -> None:
                 raise AssertionError(
                     f"section {section.title!r} claims {section.claimed!r} but carries a tombstone "
                     f"(group={message.group} id={message.platform_id})"
+                )
+            if message.sent_at is None and section.claimed in STRONG_CLAIMS:
+                raise AssertionError(
+                    f"section {section.title!r} claims {section.claimed!r} but the message "
+                    f"(group={message.group} id={message.platform_id}) has no platform timestamp; "
+                    f"we cannot say when it was said"
                 )
             if message.captured_at is None and section.claimed in STRONG_CLAIMS:
                 raise AssertionError(

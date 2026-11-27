@@ -199,7 +199,7 @@ class DedupeAndCoverageTests(unittest.TestCase):
         self.assertIn("capture_time_unknown", [g["reason"] for g in report.gaps])
         self.assertTrue(all(g["reason"] in {
             "no_source_during_window", "export_interval_unknown", "db_lag",
-            "capture_time_unknown",
+            "capture_time_unknown", "sent_time_unknown",
             "permission_denied", "attachment_unreadable", "not_full_source",
         } for g in report.gaps))
         self.assertEqual(coverage("g", DAY.date(), heard=1, sent=10, source_kind="export"), "unknown")
@@ -371,6 +371,39 @@ class ReviewFixTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self._cov(captured_at="unrecorded")
         self.assertIsNone(self._cov(captured_at=None).captured_at)  # unknown is None, allowed
+
+    def test_sent_time_validation_unknown_and_day_filter(self):
+        self.assertIsNone(self._cov(sent_at=None).sent_at)
+        with self.assertRaises(ValueError):
+            self._cov(sent_at="unrecorded")
+        dated = self._cov(platform_id="d1", sent_at="2026-11-26T09:00:00+08:00", content_hash="h-d")
+        undated = self._cov(platform_id="d2", sent_at=None, content_hash="h-u")
+        self.assertEqual([m.platform_id for m in messages_on_day([undated, dated], DAY.date())], ["d1"])
+        # 强承诺段拒绝无平台时钟；reported 段允许。
+        with self.assertRaises(AssertionError):
+            assert_honest([Section(title="亲耳听到", claimed="heard", messages=[undated])])
+        with self.assertRaises(AssertionError):
+            assert_honest([Section(title="实测", claimed="observed", messages=[undated])])
+        self.assertIsNone(assert_honest([
+            Section(title="LATER｜留待后续摘要", claimed="reported", messages=[undated]),
+        ]))
+
+    def test_undated_rows_sort_last_and_get_own_gap(self):
+        dated = self._message_for_review(self._cov(
+            platform_id="d1", sent_at="2026-11-26T09:00:00+08:00", content_hash="h-d",
+        ))
+        undated = self._message_for_review(self._cov(
+            platform_id="d2", sent_at="2026-11-26T09:00:00+08:00", content_hash="h-u",
+        ))
+        apply_canonical_fields(dated, source_ref="fixture#1")
+        apply_canonical_fields(undated, source_ref="fixture#2")
+        undated.extra.pop("sent_at", None)  # 来源没给平台时钟，不能 borrow captured_at
+        report, merged = build_coverage_report([undated, dated], day=DAY.date())
+        self.assertEqual([m.platform_id for m in merged.messages], ["d1", "d2"])
+        self.assertIn("sent_time_unknown", [g["reason"] for g in report.gaps])
+        self.assertEqual(report.scope["day_messages"], 1)
+        self.assertEqual(report.groups["g-review"]["messages"], 1)
+        self.assertIsNone(to_coverage_message(undated).sent_at)
 
     def test_missing_capture_clock_blocks_strong_claims_only(self):
         unknown = self._cov(captured_at=None, confidence="heard")
