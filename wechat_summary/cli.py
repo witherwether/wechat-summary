@@ -188,6 +188,14 @@ def _source_overrides(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def _source_gaps(source) -> list:
+    """取数据源显式记录的缺口；没有覆盖审计的源返回空列表，不猜测缺口。"""
+    audit = getattr(source, "coverage", None)
+    if not callable(audit):
+        return []
+    return list(getattr(audit(), "gaps", []) or [])
+
+
 def cmd_doctor(args, config):
     from .sources import open_source
 
@@ -285,7 +293,8 @@ def cmd_brief(args, config):
     if latest and latest < window.until and (window.until - latest).total_seconds() > 3600:
         warnings.append(f"数据源最新消息时间为 {latest:%Y-%m-%d %H:%M}，早于简报结束时间，可能不完整")
     brief = build_private_brief(config, chats=selected, messages=messages, window=window,
-                                generated_at=now_dt, warnings=warnings)
+                                generated_at=now_dt, warnings=warnings,
+                                source_gaps=_source_gaps(source))
     if args.out:
         out_dir = Path(args.out).expanduser()
     else:
@@ -333,7 +342,7 @@ def cmd_ask(args, config):
 
     engine = OfflineCommandEngine(
         config, chats=selected, messages=messages, window=window,
-        generated_at=now_dt, warnings=warnings,
+        generated_at=now_dt, warnings=warnings, source_gaps=_source_gaps(source),
     )
     if args.action == "person":
         payload = engine.person_recall(args.name)

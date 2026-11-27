@@ -45,3 +45,10 @@ offline_commands:
   # 跨群同一人关联：只有 fortuna 确认才合并，未确认一律保持独立身份。
   # 占位示例：- {subject_ids: ["示例ID-A", "示例ID-B"], confirmed_by_user: true}
   person_links: []
+
+  # 出稿诚实门禁：标题承诺强度。留空 = 全部按 reported（推荐），不会因为
+  # 导出/转述数据而声称“亲耳听到”。设成 heard/observed 只适合做负向测试：
+  # 一旦段落里出现更低置信度的消息，brief/ask 会拒绝出稿。
+  # 占位示例：{ "NOW｜需要现在核对": heard }
+  honesty:
+    section_claims: {}

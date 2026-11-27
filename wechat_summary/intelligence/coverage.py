@@ -1,0 +1,210 @@
+"""Coverage, provenance and honesty guards for the QQ/WeChat collection pipeline.
+
+Source: Jack Kilby / Allen Dulles local agent bus letter 2026-11-27,
+artifact ``C:/Users/ASUS/.mingle/agent-bus/artifacts/coverage.py`` (198 lines,
+pure functions, no I/O). Imported verbatim into this fork; only this provenance
+header and the ``__all__`` export list were added. Do not weaken the rules below.
+
+Field names are the agreed ones (bus letter 2026-11-27, Jack <-> Allen):
+
+  source_kind ∈ {live_full, live_at, export, relay, ntqq_db}
+  source_ref, captured_at, sent_at
+  confidence  ∈ {heard, observed, reported, reconstructed}
+  addressee   ∈ {me, other, none}
+
+Rules encoded here, so they cannot drift per report:
+  1. Dedupe primary key is (source_kind, group, platform_id). A content hash that
+     collides across keys is marked possible_duplicate, never dropped silently.
+  2. Cursors are per (source_kind, group). No global cursor.
+  3. Gaps are rows with a reason, not an inference.
+  4. confidence is a per-message property; aggregation takes min(), never mean().
+  5. Reply structure is an edge table, keyed by ids — never text matching.
+  6. Withdrawn messages keep a tombstone row (content_removed=True) and the event stays.
+  7. coverage() has no denominator when the source cannot produce one: return "unknown",
+     never interpolate.
+  8. assert_honest() fails a report whose "heard" sections contain anything below heard.
+
+No third-party imports, no I/O, no clock reads outside arguments: every function is
+pure, so the tests stay synthetic and the CI assertion stays cheap.
+"""
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Iterable, Literal, Sequence
+
+SourceKind = Literal["live_full", "live_at", "export", "relay", "ntqq_db"]
+Confidence = Literal["heard", "observed", "reported", "reconstructed"]
+Addressee = Literal["me", "other", "none"]
+
+SOURCE_KINDS: tuple[SourceKind, ...] = ("live_full", "live_at", "export", "relay", "ntqq_db")
+CONFIDENCE_ORDER: tuple[Confidence, ...] = ("heard", "observed", "reported", "reconstructed")
+ADDRESSEES: tuple[Addressee, ...] = ("me", "other", "none")
+
+#: A source that can prove it saw every message in a window. Everything else cannot
+#: carry a coverage denominator.
+FULL_SOURCES: frozenset[SourceKind] = frozenset({"live_full"})
+
+
+@dataclass(frozen=True)
+class Message:
+    group: str
+    platform_id: str
+    source_kind: SourceKind
+    source_ref: str
+    sent_at: str  # ISO 8601, platform clock
+    captured_at: str  # ISO 8601, our clock
+    confidence: Confidence
+    addressee: Addressee
+    content_hash: str | None = None
+    text: str = ""
+    content_removed: bool = False  # tombstone: recalled / expired attachment
+    possible_duplicate: bool = False
+
+    def __post_init__(self) -> None:
+        if self.source_kind not in SOURCE_KINDS:
+            raise ValueError(f"source_kind must be one of {SOURCE_KINDS}, got {self.source_kind!r}")
+        if self.confidence not in CONFIDENCE_ORDER:
+            raise ValueError(f"confidence must be one of {CONFIDENCE_ORDER}, got {self.confidence!r}")
+        if self.addressee not in ADDRESSEES:
+            raise ValueError(f"addressee must be one of {ADDRESSEES}, got {self.addressee!r}")
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return (self.source_kind, self.group, self.platform_id)
+
+    @property
+    def hash(self) -> str:
+        if self.content_hash:
+            return self.content_hash
+        return hashlib.sha1(self.text.encode("utf-8")).hexdigest()[:16]
+
+
+@dataclass(frozen=True)
+class Gap:
+    """A window we know we did not fully see. Written down, never inferred away."""
+
+    group: str
+    source_kind: SourceKind
+    from_ts: str | None
+    to_ts: str | None
+    reason: Literal[
+        "no_source_during_window",
+        "export_interval_unknown",
+        "db_lag",
+        "permission_denied",
+        "attachment_unreadable",
+        "not_full_source",
+    ]
+
+
+@dataclass(frozen=True)
+class Cursor:
+    source_kind: SourceKind
+    group: str
+    value: str  # file offset, last sent_at, or seq — source-specific, opaque here
+
+
+@dataclass(frozen=True)
+class Edge:
+    """A reply/forward relationship. Built from ids, never from '@name' text."""
+
+    group: str
+    child_id: str
+    parent_id: str
+    kind: Literal["reply", "quote", "forward"]
+
+
+@dataclass
+class MergeResult:
+    messages: list[Message] = field(default_factory=list)
+    duplicates: list[Message] = field(default_factory=list)  # possible_duplicate, kept for audit
+    dropped: list[tuple[tuple[str, str, str], tuple[str, str, str]]] = field(default_factory=list)
+
+
+def merge_messages(incoming: Iterable[Message]) -> MergeResult:
+    """Primary key wins; a later row with the same content hash on a different key is kept
+    and flagged. Nothing is dropped silently — a silent drop inflates coverage."""
+    by_key: dict[tuple[str, str, str], Message] = {}
+    hash_to_key: dict[str, tuple[str, str, str]] = {}
+    result = MergeResult()
+    for message in incoming:
+        existing = by_key.get(message.key)
+        if existing is not None:
+            result.dropped.append((message.key, existing.key))
+            continue
+        other = hash_to_key.get(message.hash)
+        if other is not None and other != message.key:
+            message = Message(**{**message.__dict__, "possible_duplicate": True})
+            result.duplicates.append(message)
+        by_key[message.key] = message
+        hash_to_key.setdefault(message.hash, message.key)
+    result.messages = sorted(by_key.values(), key=lambda m: (m.group, m.sent_at, m.platform_id))
+    return result
+
+
+def worst_confidence(messages: Sequence[Message]) -> Confidence:
+    """Aggregate by min(): one reported line makes the paragraph reported."""
+    if not messages:
+        raise ValueError("worst_confidence() needs at least one message")
+    return max(messages, key=lambda m: CONFIDENCE_ORDER.index(m.confidence)).confidence
+
+
+def coverage(group: str, day: date, heard: int, sent: int | None, source_kind: SourceKind) -> float | str:
+    """Observed / actually sent. No denominator → 'unknown'. Never an estimate."""
+    if source_kind not in FULL_SOURCES or sent is None or sent <= 0:
+        return "unknown"
+    if heard < 0 or heard > sent:
+        raise ValueError(f"impossible coverage for {group} {day}: heard={heard} sent={sent}")
+    return round(heard / sent, 3)
+
+
+def gap_for_window(
+    group: str, source_kind: SourceKind, from_ts: str | None, to_ts: str | None, reason: str
+) -> Gap:
+    return Gap(
+        group=group,
+        source_kind=source_kind,
+        from_ts=from_ts,
+        to_ts=to_ts,
+        reason=reason,  # type: ignore[arg-type]
+    )
+
+
+@dataclass(frozen=True)
+class Section:
+    title: str
+    claimed: Confidence  # what the heading promises the reader
+    messages: Sequence[Message]
+
+
+ALLOWED_CLAIM: dict[str, tuple[Confidence, ...]] = {
+    "heard": ("heard",),
+    "observed": ("heard", "observed"),
+    "reported": CONFIDENCE_ORDER,
+}
+
+
+def assert_honest(sections: Sequence[Section]) -> None:
+    """Raise when a section promises more than its weakest message can support.
+
+    This is the CI gate: it is deliberately blunt, so a wrong heading fails the build
+    instead of reaching fortuna's brief.
+    """
+    for section in sections:
+        allowed = ALLOWED_CLAIM.get(section.claimed, (section.claimed,))
+        for message in section.messages:
+            if message.confidence not in allowed:
+                raise AssertionError(
+                    f"section {section.title!r} claims {section.claimed!r} "
+                    f"but carries a {message.confidence!r} message "
+                    f"(group={message.group} id={message.platform_id} source={message.source_kind})"
+                )
+
+
+__all__ = [
+    "Message", "Gap", "Cursor", "Edge", "Section", "MergeResult",
+    "SOURCE_KINDS", "CONFIDENCE_ORDER", "ADDRESSEES", "FULL_SOURCES", "ALLOWED_CLAIM",
+    "merge_messages", "worst_confidence", "coverage", "gap_for_window", "assert_honest",
+]

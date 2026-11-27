@@ -198,6 +198,24 @@ source:
 
 `doctor` 的 `coverage` 段给出：去重键（`平台|bot|群 OpenID|消息 ID`）、接受/重复/重叠补采计数、被忽略的社区事件名、逐群游标、缺口列表、最近来源健康状态和字段缺失降级列表。缺口和降级**不会**被写成“已覆盖”。同名不同人、跨群同消息 ID、断线重连后重叠补采、字段缺失均由合成测试覆盖。
 
+## 证据字段、覆盖率口径与诚实断言
+
+三个 QQ 适配器（`qq_jsonl`、`qq_official_events`、`qq_nt`）在标准化 `Message.extra` 里写入同一组 canonical 字段；旧键（`collection_method`、`evidence_quality`、`mentions`、`quote` 等）全部保留，供旧消费者兼容。
+
+| 字段 | 取值 | 映射规则 |
+|---|---|---|
+| `source_kind` | `live_full` / `live_at` / `export` / `relay` / `ntqq_db` | `user_export`、`official_gateway_event_export` → `export`；`relay` → `relay`；`ntqq_db`、`ntqq_plaintext_copy` → `ntqq_db`；`live_at` 永远是 `live_at`。来源自报的 `source_kind` 只记入 `source_kind_conflict`，不能升级成 `live_full`；未知方式落到 `relay`。 |
+| `confidence` | `heard` / `observed` / `reported` / `reconstructed` | 只有显式合法值生效；缺失或非法一律 `reported`（`confidence_source=default_fail_closed`），绝不默认 `heard`。旧 `evidence_quality` 不再冒充置信度。 |
+| `addressee` | `me` / `other` / `none` | 显式值优先；否则由 `addressed_to_owner` / `addressed_to_bot` / `reply_to_owner` / `mentions` 的结构证据推导；@all 不算点名。 |
+| `platform_id`、`group`、`sent_at`、`captured_at` | 字符串 | 去重、分组和时间轴；离线导出没有逐条采集时间时 `captured_at` 为 `null`，并记一条 `export_interval_unknown` 缺口。 |
+| `content_hash`、`content_removed`、`possible_duplicate` | 字符串 / 布尔 | 同文同 hash；撤回保留 tombstone；跨主键同 hash 标 `possible_duplicate`。 |
+
+去重主键是 `(source_kind, group, platform_id)`：同主键重复保留首条并在 `coverage.dropped` 留下双方键；`content_hash` 撞到不同主键只标 `possible_duplicate` 并保留，绝不静默丢弃。游标按 `source_kind × group` 分开统计，不设全局游标。缺口写成有 `reason` 的 Gap 行（`no_source_during_window` / `export_interval_unknown` / `db_lag` / `permission_denied` / `attachment_unreadable` / `not_full_source`）；导出方的自由文本原因保留在 `reason_text`。置信度是消息属性，段落聚合取 `min()`：一条 `reported` 会让整段降级。
+
+`brief.json` / `brief.md` 与四条 `ask` 命令都带 `coverage` 段，按 `coverage(group, day)` 给出每个群当天的覆盖率与缺口。**分母只接受 `live_full` 来源且调用方显式提供的 `sent`**；用户导出、转述、NTQQ 明文副本、`live_at` 一律 `unknown`，连原始 `sent` 都不展示，禁止按已收条数估算。当前仓库没有任何 `live_full` 适配器，所以实际输出恒为 `unknown`。
+
+出稿前执行 `assert_honest`：若某个段落标题承诺的采集强度（`claimed`）高于段内最弱消息，就抛 `AssertionError` 拒绝出稿，不降级成警告。标题默认按 `reported` 处理；只有明确写「亲耳听到 / heard」或「实测 / observed」才会提高承诺。`brief` 在构建与落盘前各验一次，`ask` 在组装响应前验一次；CI 另跑 `python scripts/honesty_gate.py`，冻结接口并断言「heard 标题 + reported 消息」必须被拒绝。配置可显式提高标题承诺故意做负向测试，但那会让含低置信消息的简报出不了稿。
+
 ## 三条通道，不能互相冒充
 
 | 通道 | 能覆盖什么 | 不能覆盖什么 |

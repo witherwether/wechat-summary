@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from ..errors import WSError
+from ..intelligence.evidence import apply_canonical_fields
 from ..models import Chat, Member, Message
 from ..parsing import URL_RE
 from .base import Source
@@ -361,7 +362,7 @@ class QqNtSource(Source):
             seed = f"{chat.id}|{raw_id}|{values.get('40003')}|{values.get('40050')}"
             msg_id = "n" + hashlib.sha1(seed.encode("utf-8")).hexdigest()[:12]
             ts = datetime.fromtimestamp(int(values.get("40050") or 0), timezone.utc).astimezone(self.tz)
-            result.append(Message(
+            message = Message(
                 msg_id=msg_id,
                 chat_id=chat.id,
                 chat_name=chat.name,
@@ -374,7 +375,15 @@ class QqNtSource(Source):
                 raw_type=values.get("40011"),
                 server_id=raw_id or None,
                 is_self=self.is_me(sender_id, sender_name),
-            ))
+            )
+            # ntqq_plaintext_copy → ntqq_db；离线副本没有逐条采集时间，captured_at 留空。
+            apply_canonical_fields(
+                message,
+                source_ref=f"qq_nt:{self.path.name}:{raw_id or msg_id}",
+                owner_ids=self.me.get("ids") or (),
+                owner_names=self.me.get("names") or (),
+            )
+            result.append(message)
         # 若引用目标也在本时间窗内，补齐可验证的被回复人。
         by_seq = {str(m.extra.get("qq_seq")): m for m in result if m.extra.get("qq_seq") is not None}
         for message in result:

@@ -1,0 +1,314 @@
+"""coverage.py / assert_honest 的集成测试：全部合成数据，不读真实聊天库、不联网。"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from test_qq_sources import varint, vb, vi  # noqa: E402
+
+from wechat_summary.config import DEFAULTS, deep_merge  # noqa: E402
+from wechat_summary.intelligence.coverage import (  # noqa: E402
+    Message as CoverageMessage, Section, assert_honest, coverage, worst_confidence,
+)
+from wechat_summary.intelligence.evidence import (  # noqa: E402
+    apply_canonical_fields, build_coverage_report, claim_from_title, sections_for_output,
+    source_kind_for_method,
+)
+from wechat_summary.sources import open_source  # noqa: E402
+from wechat_summary.window import compute_window  # noqa: E402
+
+TZ = timezone(timedelta(hours=8))
+DAY = datetime(2026, 11, 26, tzinfo=TZ)
+FIXTURE = ROOT / "examples" / "qq-neutral.jsonl"
+OFFICIAL_FIXTURE = ROOT / "examples" / "qq-official-events.jsonl"
+SINCE = datetime(2026, 11, 25, tzinfo=TZ)
+UNTIL = datetime(2026, 11, 27, tzinfo=TZ)
+
+
+def config(**over):
+    base = deep_merge(DEFAULTS, {"me": {"ids": ["qq-owner", "openid-owner"], "names": ["fortuna"]}})
+    return deep_merge(base, over)
+
+
+def window():
+    return compute_window(
+        "daily", tz=TZ, tz_name="Asia/Shanghai", date_text="2026-11-26",
+        now=datetime(2026, 11, 27, 8, tzinfo=TZ),
+    )
+
+
+def nt_text_body(text: str) -> bytes:
+    return vb(40800, vi(45002, 1) + vb(45101, text))
+
+
+def build_nt_fixture(root: Path) -> Path:
+    db = root / "synthetic_nt_msg.db"
+    con = sqlite3.connect(db)
+    con.execute(
+        'CREATE TABLE group_msg_table ('
+        '"40001" INTEGER, "40003" INTEGER, "40020" TEXT, "40021" TEXT, '
+        '"40033" INTEGER, "40050" INTEGER, "40100" INTEGER, "40800" BLOB)'
+    )
+    stamp = int(DAY.timestamp())
+    con.execute(
+        'INSERT INTO group_msg_table VALUES (?,?,?,?,?,?,?,?)',
+        (1, 201, "u-alice", "123456", 10002, stamp + 60, 0, nt_text_body("同一句话跨来源")),
+    )
+    con.commit()
+    con.close()
+    return db
+
+
+class FieldMappingTests(unittest.TestCase):
+    def test_live_at_never_becomes_live_full(self):
+        self.assertEqual(source_kind_for_method("live_at"), ("live_at", False))
+        self.assertEqual(source_kind_for_method("live_at", declared="live_full"), ("live_at", True))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "live-at.jsonl"
+            path.write_text(json.dumps({
+                "record": "message", "id": "la-1", "chat_id": "g-live-at",
+                "sender_id": "u-a", "timestamp": "2026-11-26T09:00:00+08:00",
+                "message_type": "text", "text": "只收到 @ 的现场旁听",
+                "extra": {"collection_method": "live_at", "source_kind": "live_full"},
+            }, ensure_ascii=False) + "\n", encoding="utf-8")
+            with open_source(config(), source_qq_jsonl=str(path)) as source:
+                chats = source.list_chats(include_private=True)
+                messages = source.messages(chats[0], SINCE, UNTIL)
+                self.assertEqual(messages[0].extra["source_kind"], "live_at")
+                self.assertTrue(messages[0].extra["source_kind_conflict"])
+                report, _ = build_coverage_report(messages, day=DAY.date(), sent_counts={"g-live-at": 99})
+                item = report.groups["g-live-at"]
+                self.assertEqual(item["source_kind"], "live_at")
+                self.assertEqual(item["coverage"], "unknown")
+                self.assertEqual(item["sent"], None)
+        self.assertEqual(coverage("g", DAY.date(), heard=1, sent=10, source_kind="live_at"), "unknown")
+
+    def test_missing_confidence_defaults_to_reported_in_all_three_adapters(self):
+        with open_source(config(), source_qq_jsonl=str(FIXTURE)) as source:
+            chats = source.list_chats(include_private=True)
+            msgs = [m for c in chats for m in source.messages(c, SINCE, UNTIL)]
+            self.assertTrue(msgs)
+            self.assertTrue(all(m.extra["confidence"] == "reported" for m in msgs))
+            self.assertTrue(all(m.extra["confidence_source"] == "default_fail_closed" for m in msgs))
+            self.assertTrue(all(m.extra["collection_method"] == "user_export" for m in msgs))
+            self.assertTrue(all(m.extra["source_kind"] == "export" for m in msgs))
+            self.assertTrue(all(m.extra["evidence_quality"] == "reported" for m in msgs))
+        with open_source(config(), source_qq_official_events=str(OFFICIAL_FIXTURE)) as source:
+            chats = source.list_chats()
+            msgs = [m for c in chats for m in source.messages(c, SINCE, UNTIL)]
+            self.assertTrue(msgs)
+            self.assertTrue(all(m.extra["confidence"] == "reported" for m in msgs))
+            self.assertTrue(all(m.extra["source_kind"] == "export" for m in msgs))
+            self.assertTrue(all(m.extra["event_type"] for m in msgs))  # 旧键保留
+        with tempfile.TemporaryDirectory() as tmp:
+            db = build_nt_fixture(Path(tmp))
+            with open_source(config(), source_qq_nt=str(db)) as source:
+                chats = source.list_chats()
+                msgs = source.messages(chats[0], SINCE, UNTIL)
+                self.assertEqual(len(msgs), 1)
+                self.assertEqual(msgs[0].extra["confidence"], "reported")
+                self.assertEqual(msgs[0].extra["source_kind"], "ntqq_db")
+                self.assertEqual(msgs[0].extra["collection_method"], "ntqq_plaintext_copy")
+
+    def test_explicit_bad_confidence_is_never_promoted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bad-conf.jsonl"
+            path.write_text(json.dumps({
+                "record": "message", "id": "bc-1", "chat_id": "g-bad", "sender_id": "u-a",
+                "timestamp": "2026-11-26T09:00:00+08:00", "text": "自称 heard 的导出",
+                "extra": {"confidence": "heard_live"},
+            }, ensure_ascii=False) + "\n", encoding="utf-8")
+            with open_source(config(), source_qq_jsonl=str(path)) as source:
+                messages = source.messages(source.list_chats(True)[0], SINCE, UNTIL)
+                self.assertEqual(messages[0].extra["confidence"], "reported")
+
+    def test_addressee_mapping_keeps_old_keys(self):
+        with open_source(config(), source_qq_jsonl=str(FIXTURE)) as source:
+            chats = {c.id: c for c in source.list_chats(include_private=True)}
+            msgs = source.messages(chats["qg-demo"], SINCE, UNTIL)
+            self.assertEqual(msgs[0].extra["addressee"], "me")
+            self.assertTrue(msgs[0].extra["addressed_to_owner"])
+            self.assertEqual(msgs[1].extra["addressee"], "none")
+        with open_source(config(), source_qq_official_events=str(OFFICIAL_FIXTURE)) as source:
+            chats = {c.id: c for c in source.list_chats()}
+            msgs = source.messages(chats["openid-group-alpha"], SINCE, UNTIL)
+            at_event = [m for m in msgs if m.extra.get("event_type") == "GROUP_AT_MESSAGE_CREATE"]
+            self.assertEqual(len(at_event), 1)
+            self.assertEqual(at_event[0].extra["addressee"], "me")
+            self.assertTrue(at_event[0].extra["addressed_to_bot"])
+
+
+class DedupeAndCoverageTests(unittest.TestCase):
+    def _message(self, **over):
+        values = dict(
+            msg_id="m1", chat_id="g-1", chat_name="合成群", sender_id="u-a", sender_name="阿梨",
+            timestamp=DAY + timedelta(minutes=1), type="text", text="同一句话跨来源",
+            extra={"collection_method": "user_export"},
+        )
+        values.update(over)
+        from wechat_summary.models import Message
+        return Message(**values)
+
+    def test_cross_source_same_hash_is_flagged_and_kept(self):
+        export = self._message(msg_id="export-1")
+        relay = self._message(msg_id="relay-1", extra={"collection_method": "relay"})
+        apply_canonical_fields(export, source_ref="export.jsonl#1")
+        apply_canonical_fields(relay, source_ref="relay.txt#2")
+        self.assertEqual(export.extra["source_kind"], "export")
+        self.assertEqual(relay.extra["source_kind"], "relay")
+        self.assertEqual(export.extra["content_hash"], relay.extra["content_hash"])
+        report, merged = build_coverage_report([export, relay], day=DAY.date())
+        self.assertEqual(len(merged.messages), 2)
+        self.assertEqual(len(merged.duplicates), 1)
+        self.assertEqual(len(report.duplicates), 1)
+        self.assertEqual(report.dropped, [])
+        # 后来的同文消息被标记；首条保留原样，两侧的审计记录都在。
+        self.assertFalse(export.extra["possible_duplicate"])
+        self.assertTrue(relay.extra["possible_duplicate"])
+
+    def test_same_primary_key_records_the_drop(self):
+        first = self._message(msg_id="dup-1")
+        second = self._message(msg_id="dup-1")
+        apply_canonical_fields(first, source_ref="a#1")
+        apply_canonical_fields(second, source_ref="a#2")
+        report, merged = build_coverage_report([first, second], day=DAY.date())
+        self.assertEqual(len(merged.messages), 1)
+        self.assertEqual(len(report.dropped), 1)
+        self.assertEqual(report.dropped[0]["kept"][2], "dup-1")
+
+    def test_export_coverage_is_unknown_and_gaps_are_rows(self):
+        export = self._message()
+        apply_canonical_fields(export, source_ref="export.jsonl#1")
+        report, _ = build_coverage_report([export], day=DAY.date(), sent_counts={"g-1": 100})
+        item = report.groups["g-1"]
+        self.assertEqual(item["coverage"], "unknown")
+        self.assertIsNone(item["sent"])
+        self.assertEqual(item["worst_confidence"], "reported")
+        self.assertIn("not_full_source", [g["reason"] for g in report.gaps])
+        self.assertIn("export_interval_unknown", [g["reason"] for g in report.gaps])
+        self.assertTrue(all(g["reason"] in {
+            "no_source_during_window", "export_interval_unknown", "db_lag",
+            "permission_denied", "attachment_unreadable", "not_full_source",
+        } for g in report.gaps))
+        self.assertEqual(coverage("g", DAY.date(), heard=1, sent=10, source_kind="export"), "unknown")
+        self.assertEqual(coverage("g", DAY.date(), heard=8, sent=10, source_kind="live_full"), 0.8)
+
+    def test_worst_confidence_aggregates_by_min(self):
+        msgs = [
+            CoverageMessage("g", "1", "export", "r", "t", "t", "heard", "none"),
+            CoverageMessage("g", "2", "export", "r", "t", "t", "observed", "none"),
+            CoverageMessage("g", "3", "export", "r", "t", "t", "reported", "none"),
+        ]
+        self.assertEqual(worst_confidence(msgs), "reported")
+        self.assertEqual(worst_confidence(msgs[:2]), "observed")
+
+    def test_cursor_per_source_and_group_and_external_gap(self):
+        with open_source(config(), source_qq_official_events=str(OFFICIAL_FIXTURE)) as source:
+            chats = source.list_chats()
+            messages = [m for c in chats for m in source.messages(c, SINCE, UNTIL)]
+            report, _ = build_coverage_report(
+                messages, day=DAY.date(), source_gaps=source.coverage().gaps,
+            )
+            self.assertIn("export|openid-group-alpha", report.cursors)
+            self.assertIn("export|openid-group-beta", report.cursors)
+            gap = next(g for g in report.gaps if g["reason"] == "no_source_during_window")
+            self.assertEqual(gap["group"], "openid-group-alpha")
+            self.assertIn("断线", gap["reason_text"])
+            self.assertEqual(gap["to_ts"], "119")
+
+
+class HonestOutputTests(unittest.TestCase):
+    def test_assert_honest_rejects_heard_heading_with_reported(self):
+        reported = CoverageMessage(
+            "g", "m1", "export", "fixture", "t", "t", "reported", "none", text="转述",
+        )
+        with self.assertRaises(AssertionError):
+            assert_honest([Section(title="亲耳听到", claimed="heard", messages=[reported])])
+        self.assertIsNone(assert_honest([
+            Section(title="LATER｜留待后续摘要", claimed="reported", messages=[reported]),
+        ]))
+        self.assertEqual(claim_from_title("亲耳听到：合成群"), "heard")
+        self.assertEqual(claim_from_title("NOW｜需要现在核对"), "reported")
+
+    def test_brief_output_has_coverage_and_gaps(self):
+        with open_source(config(), source_qq_jsonl=str(FIXTURE)) as source:
+            chats = source.list_chats(include_private=True)
+            messages = [m for c in chats for m in source.messages(c, SINCE, UNTIL)]
+            from wechat_summary.intelligence import build_private_brief
+            brief = build_private_brief(
+                config(), chats=chats, messages=messages, window=window(),
+                generated_at=datetime(2026, 11, 27, 8, tzinfo=TZ),
+                source_gaps=[],
+            )
+            payload = brief.to_dict()
+            self.assertEqual(payload["coverage"]["coverage"][0]["coverage"], "unknown")
+            self.assertTrue(payload["coverage"]["gaps"])
+            self.assertIn("覆盖与缺口", brief.to_markdown())
+
+    def test_ask_output_has_coverage_and_rejects_declared_heard(self):
+        from wechat_summary.intelligence.commands import OfflineCommandEngine
+        with open_source(config(), source_qq_jsonl=str(FIXTURE)) as source:
+            chats = source.list_chats(include_private=True)
+            messages = [m for c in chats for m in source.messages(c, SINCE, UNTIL)]
+            payload = OfflineCommandEngine(
+                config(), chats=chats, messages=messages, window=window(),
+                generated_at=datetime(2026, 11, 27, 8, tzinfo=TZ),
+            ).summarize_today()
+            self.assertEqual(payload["coverage"]["coverage"][0]["coverage"], "unknown")
+            self.assertTrue(payload["coverage"]["gaps"])
+            strict = deep_merge(config(), {
+                "offline_commands": {"honesty": {"section_claims": {"NOW｜需要现在核对": "heard"}}},
+            })
+            engine = OfflineCommandEngine(
+                strict, chats=chats, messages=messages, window=window(),
+                generated_at=datetime(2026, 11, 27, 8, tzinfo=TZ),
+            )
+            with self.assertRaises(AssertionError):
+                engine.summarize_today()
+
+    def test_sections_from_title_claim_fail_before_render(self):
+        from wechat_summary.models import Message
+        message = Message(
+            "m1", "g-1", "合成群", "u-a", "阿梨", DAY, "text", "转述内容",
+            extra={"collection_method": "user_export"},
+        )
+        apply_canonical_fields(message, source_ref="fixture#1")
+        sections = sections_for_output([("亲耳听到：合成群", [message])])
+        self.assertEqual(sections[0].claimed, "heard")
+        with self.assertRaises(AssertionError):
+            assert_honest(sections)
+
+    def test_cli_brief_and_ci_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "brief"
+            cli = subprocess.run(
+                [sys.executable, str(ROOT / "wechat_summary.py"), "brief",
+                 "--source-qq-jsonl", str(FIXTURE), "--chats", "合成情报群",
+                 "--period", "daily", "--date", "2026-11-26",
+                 "--now", "2026-11-27T08:00:00+08:00", "--out", str(out), "--json"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+            )
+            self.assertEqual(cli.returncode, 0, cli.stderr)
+            payload = json.loads(cli.stdout)
+            self.assertEqual(payload["coverage"]["coverage"][0]["coverage"], "unknown")
+            self.assertTrue(payload["coverage"]["gaps"])
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "honesty_gate.py")],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("CI gate ok", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

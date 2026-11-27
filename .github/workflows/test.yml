@@ -30,6 +30,9 @@ jobs:
       - name: Run offline test suite
         run: python -m unittest discover -s tests -v
 
+      - name: Coverage / assert_honest CI gate
+        run: python scripts/honesty_gate.py
+
       - name: Compile every module
         run: python -m compileall -q wechat_summary wechat_summary.py
 
@@ -40,4 +43,4 @@ jobs:
             --source-qq-jsonl examples/qq-neutral.jsonl \
             --chats "合成情报群,合成私聊" --period daily --date 2026-11-26 \
             --now "2026-11-27T08:00:00+08:00" --out /tmp/qq-brief --json
-          python -c "import json; p=json.load(open('/tmp/qq-brief/brief.json', encoding='utf-8')); assert p['counts']['NOW']==2, p; assert p['counts']['LATER']==2, p; assert p['privacy']=='private'; print('QQ JSONL brief contract ok')"
+          python -c "import json; p=json.load(open('/tmp/qq-brief/brief.json', encoding='utf-8')); assert p['counts']['NOW']==2, p; assert p['counts']['LATER']==2, p; assert p['privacy']=='private'; assert p['coverage']['coverage'][0]['coverage']=='unknown', p; assert p['coverage']['gaps'], p; print('QQ JSONL brief coverage/honesty contract ok')"

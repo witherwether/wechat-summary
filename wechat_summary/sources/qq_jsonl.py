@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from ..errors import WSError
+from ..intelligence.evidence import apply_canonical_fields
 from ..models import MESSAGE_TYPES, Chat, Member, Message
 from ..parsing import URL_RE
 from .base import Source
@@ -119,9 +120,11 @@ class QqJsonlSource(Source):
                 mtype = "unknown"
             text = str(item.get("text") or "")
             extra = dict(item.get("extra") or {})
+            # 导出方可显式声明 collection_method（如 live_at）；缺省才是 user_export。
+            # 绝不把声明覆盖成 user_export，否则 live_at 会被误记为导出、掩盖来源。
             extra.update({
                 "platform": "qq",
-                "collection_method": "user_export",
+                "collection_method": str(extra.get("collection_method") or "user_export").strip().lower(),
                 "evidence_quality": "reported",
                 "chat_kind": chat.kind,
             })
@@ -137,7 +140,7 @@ class QqJsonlSource(Source):
                 raise WSError("schema_unrecognized", f"QQ 导出中消息 ID 重复（会污染跨会话证据索引）：{msg_id}")
             seen.add(msg_id)
             self._message_ids.add(msg_id)
-            result.append(Message(
+            message = Message(
                 msg_id=msg_id,
                 chat_id=chat.id,
                 chat_name=chat.name,
@@ -149,7 +152,15 @@ class QqJsonlSource(Source):
                 extra=extra,
                 server_id=str(item["server_id"]) if item.get("server_id") is not None else None,
                 is_self=self.is_me(sender_id, sender_name),
-            ))
+            )
+            # canonical 证据字段写进 extra；collection_method/evidence_quality 等旧键保留。
+            apply_canonical_fields(
+                message,
+                source_ref=f"qq_jsonl:{self.path.name}#{line_no}",
+                owner_ids=self.me.get("ids") or (),
+                owner_names=self.me.get("names") or (),
+            )
+            result.append(message)
         result.sort(key=lambda m: (m.timestamp, m.msg_id))
         self._parsed[chat.id] = result
         return result

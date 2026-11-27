@@ -256,6 +256,8 @@ python wechat_summary.py ask person --name 阿梨 --source-qq-jsonl examples/qq-
 
 输出骨架在四条命令间一致：`NOW` / `LATER` 双通道、`grouped` 按会话分组、每条消息的 `message_id` 证据与 `evidence` 原文索引、发言人、采集方式 `source`、置信度 `confidence` 与 `uncertain` 项，以及 `states`（`delivered` / `read` / `completed` / `pending` 分开）。`gaps` 显式列出未解析语义的语音/图片/文件，不会把它们伪装成已理解的消息。取消/延期按对话层证据更新，取消项进 `closed_items`。`person` 的频率候选只放在 `candidates`（`auto_promoted: false`），绝不自动写进 `facts`；跨群同一人只有在用户确认后才合并，未确认留在 `links`（`merged: false`）。
 
+`brief` 与 `ask` 输出都带 `coverage` 段：按群/日期给出 `coverage(group, day)` 与缺口；分母缺失一律 `unknown`，不按已收条数估算。三条 QQ 适配器把 `source_kind`、`confidence`、`addressee`、`content_hash` 等 canonical 证据字段写进 `Message.extra`，旧键保留；去重主键 `(source_kind, group, platform_id)`，跨来源同 hash 标 `possible_duplicate` 并保留。出稿前 `assert_honest` 会拒绝「标题承诺高于段内最弱消息」的简报。字段全称、映射与限制见 [docs/qq-support.md](docs/qq-support.md) 的「证据字段、覆盖率口径与诚实断言」。
+
 偏好模板在 [config.offline-commands.example.yaml](config.offline-commands.example.yaml)：授权群与时间范围、兴趣候选、重要联系人、免打扰时段、摘要时间、简报渠道、跨群人物关联都在其中留空或给占位示例。程序不会替你配置任何常驻定时任务或摘要时间，也没有写死真实通知渠道；凭据不要写进配置、仓库或聊天。
 
 ## 测试
@@ -266,9 +268,10 @@ python -m pip install tzdata
 # Python 3.10-3.13 的微信 zstd 测试还需要：
 python -m pip install zstandard
 python -m unittest discover -s tests
+python scripts/honesty_gate.py   # coverage / assert_honest 契约门禁
 ```
 
-共 154 个离线测试，覆盖消息解析、群昵称、时间窗、统计、语义稿校验、8 种主题在多种场景下的渲染、端到端流程、接入流程、定时任务，以及 NOW/LATER、证据归属、QQ JSONL、NTQQ 明文 SQLite/Protobuf fixture、官方事件导出覆盖审计和加密库拒绝；新增的四条 `ask` 命令测试覆盖输出结构、证据归属、候选兴趣不固化、三态分离、取消/延期按证据更新与语音/图片/文件缺口。测试全部使用合成数据，不会定位或读取真实聊天数据库。
+共 168 个离线测试，覆盖消息解析、群昵称、时间窗、统计、语义稿校验、8 种主题在多种场景下的渲染、端到端流程、接入流程、定时任务，以及 NOW/LATER、证据归属、QQ JSONL、NTQQ 明文 SQLite/Protobuf fixture、官方事件导出覆盖审计和加密库拒绝；新增的四条 `ask` 命令测试覆盖输出结构、证据归属、候选兴趣不固化、三态分离、取消/延期按证据更新与语音/图片/文件缺口。测试全部使用合成数据，不会定位或读取真实聊天数据库。
 
 ## 技术栈
 

@@ -13,6 +13,9 @@ from typing import Any, Iterable
 from ..models import Chat, Message
 from ..window import Window
 from .conversation import ConversationAnalyzer
+from .evidence import (
+    assert_sections_honest, build_coverage_report, section_claims_from_config, sections_for_output,
+)
 from .memory import MemoryStore
 from .models import Confidence, Evidence, Lane, TriageResult
 from .triage import (
@@ -62,6 +65,7 @@ class OfflineCommandEngine:
         ledger: TriageLedger | None = None,
         memory: MemoryStore | None = None,
         topics: Iterable[Any] | None = None,
+        source_gaps: Iterable[Any] = (),
     ):
         self.config = dict(config or {})
         self.chats = list(chats or [])
@@ -82,6 +86,13 @@ class OfflineCommandEngine:
 
         self.evidence = {m.msg_id: Evidence.from_message(m).to_dict() for m in self.messages}
         self._platforms = {m.msg_id: str((m.extra or {}).get("platform") or "") for m in self.messages}
+        self.coverage_report, self._merged = build_coverage_report(
+            self.messages,
+            day=window.since.date(),
+            window_from=window.since.isoformat(timespec="seconds"),
+            window_until=window.until.isoformat(timespec="seconds"),
+            source_gaps=source_gaps,
+        )
         # 语音/图片/文件没有可核对的文本语义：仍进账本，但不伪装成已理解的 NOW/LATER 条目。
         self.gap_ids = {m.msg_id for m in self.messages if m.type in GAP_TYPES}
         self._display_results = [r for r in self.results if r.message_id not in self.gap_ids]
@@ -241,6 +252,18 @@ class OfflineCommandEngine:
         now_items, later_items = list(now_items), list(later_items)
         open_items, closed_items = list(open_items or []), list(closed_items or [])
         all_items = now_items + later_items + open_items + closed_items
+        by_id = {m.msg_id: m for m in self.messages}
+        claims = section_claims_from_config(self.config)
+        sections = sections_for_output(
+            [
+                ("NOW｜需要现在核对", [by_id[i["message_id"]] for i in now_items
+                                   if i.get("message_id") in by_id]),
+                ("LATER｜留待后续摘要", [by_id[i["message_id"]] for i in later_items
+                                     if i.get("message_id") in by_id]),
+            ],
+            declared_claims=claims,
+        )
+        assert_sections_honest(sections)  # 出稿前门禁：标题承诺不得高于段内最弱消息
         payload: dict[str, Any] = {
             "schema_version": 1,
             "command": command,
@@ -267,6 +290,7 @@ class OfflineCommandEngine:
             "evidence": dict(self.evidence),
             "uncertain": self._uncertain_from(all_items),
             "gaps": self._gaps(),
+            "coverage": self.coverage_report.to_dict(),
             "warnings": list(self.warnings),
             "notes": list(dict.fromkeys([OFFLINE_NOTE, TRUTH_NOTE, STATE_NOTE, *notes])),
             "truth_note": TRUTH_NOTE,

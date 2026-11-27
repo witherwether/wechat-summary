@@ -67,6 +67,8 @@ decrypted_dir          json / jsonl            qq_nt        qq_official_events
 - `intelligence/memory.py`：证据型画像条目，可查询、纠正、停用、删除；兴趣候选与事实分开。
 - `intelligence/triage_state.py`：处理账本，`delivered` / `read` / `completed` 三态分离，紧急项未 completed 就留在未完成清单。
 - `intelligence/conversation.py`：引用图优先、时间/语义兜底的话题结构；取消/延期按证据更新，跨话题的公共 @ 前缀不作为关键词。
+- `intelligence/coverage.py`：从总线约定引入的纯函数（`Message` / `merge_messages` / `worst_confidence` / `coverage` / `Gap` / `Cursor` / `Edge` / `Section` / `assert_honest`），保留来源说明，不含 I/O。
+- `intelligence/evidence.py`：把适配器的 `extra` 映射到 canonical 证据字段，执行去重/游标/缺口审计并生成 `coverage` 段；`live_at` 不升级、`confidence` 缺失 fail-closed 到 `reported`。
 - `intelligence/commands.py` 与 `cli.py::ask`：四条离线命令的统一输出骨架，下面单列。
 
 ## 离线命令层（阶段 4 的不依赖账号部分）
@@ -93,6 +95,8 @@ decrypted_dir          json / jsonl            qq_nt        qq_official_events
 - **证据质量**：`reported` 表示用户导出，`observed` 表示在明文副本中观察到；都不代表原话所陈述的现实事件为真。
 - **分流置信度**：高表示 @/回复/私聊等结构证据，中表示关键词启发式，需要人复核。
 - **状态分离**：`delivered`（已提醒/已交付）不等于 `read`（已读），更不等于 `completed`（已完成）；紧急项即使已提醒，也必须留到有 completed 证据才从未完成清单移除。
+- **采集置信度**：canonical `confidence` 只有显式合法值才生效，缺失即 `reported`；段落聚合取 `min()`。覆盖率只在 `live_full` 且调用方显式给出分母时给数，其余 `unknown`。
+- **诚实门禁**：渲染/落盘前调用 `assert_honest`，标题承诺高于段内最弱消息即拒绝出稿；CI 用 `scripts/honesty_gate.py` 冻结接口和负向断言。
 
 ## 安全边界
 

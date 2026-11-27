@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from ..errors import WSError
+from ..intelligence.evidence import apply_canonical_fields
 from ..models import MESSAGE_TYPES, Chat, Member, Message
 from ..parsing import URL_RE
 from .base import Source
@@ -265,7 +266,7 @@ class QqOfficialEventSource(Source):
             return
         self._parse_done = True
         seen: set[str] = set()
-        for _line_no, item in self._raw_events:
+        for line_no, item in self._raw_events:
             event_type = str(item.get("event_type") or item.get("event") or "").strip().upper()
             if event_type not in SUPPORTED_EVENTS:
                 self._audit_ignore(f"unsupported_event:{event_type or 'missing'}", item)
@@ -401,6 +402,8 @@ class QqOfficialEventSource(Source):
                         quote_text = str(element.get("content") or element.get("text") or "")
                         break
                 extra["quote"] = {"seq": ref, "sender_id": "", "sender_name": "", "text": quote_text}
+            if item.get("captured_at") is not None:
+                extra["captured_at"] = str(item["captured_at"])
             if degraded:
                 self.audit.degraded_events.append({
                     "dedupe_key": dedupe_key, "event_type": event_type, "reasons": degraded,
@@ -416,6 +419,13 @@ class QqOfficialEventSource(Source):
                 server_id=raw_id or None,
                 is_self=self.is_me(member_openid, display)
                 or (not member_openid and self.is_me(author_id, display)),
+            )
+            # canonical 字段：事件导出仍是 export（reported），绝不声称 live_full。
+            apply_canonical_fields(
+                message,
+                source_ref=f"qq_official_events:{self.path.name}#{line_no}",
+                owner_ids=self.me.get("ids") or (),
+                owner_names=self.me.get("names") or (),
             )
             self._parsed.setdefault(group_id, []).append(message)
 
