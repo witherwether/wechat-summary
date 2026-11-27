@@ -49,8 +49,11 @@
 7. 重复粘贴按既有去重键 `(source_kind, group, platform_id)`：同主键只写首条、记入 `dropped`；
    同文不同主键标 `possible_duplicate` 保留。其中同文但发言人不同单列为
    `cross_sender_same_text`，不混进重复粘贴的 `possible_duplicates` 计数。
-8. 缺口按类别聚合：无日期锚点整批一条 `anchor_no_date`、缺时间一条 `missing_time`（逐行明细在
-   `line_nos` / `items`），不按消息条数生成同质 gap。
+8. 缺口按类别聚合：无日期锚点整批一条（`kind=anchor_no_date`、`reason=anchor_without_date`），
+   时间栏完全空一条（`kind=missing_time`、`reason=missing_time`），逐行明细在 `line_nos` /
+   `items`，不按消息条数生成同质 gap。两条都带 `reason_parent=sent_time_unknown`：它是总类/
+   兼容值；`coverage.py` / `evidence.py` 的 canonical 缺口原因仍只用 `sent_time_unknown`，
+   语义未改。
 
 ## 二、字段映射与降级
 
@@ -60,7 +63,7 @@
 | 发言人 | `sender_name`；`sender_id` 取 `uid=` 或由「群名+发言人」稳定派生 | 缺发言人 → `rejected`，不造身份 |
 | 时间（完整日期） | `sent_at` = ISO 8601（平台时钟）；记录的 `timestamp` 同为它 | 能解析才写 |
 | 时间（部分锚点） | `sent_at: null`、`time_anchor` = 原文、`time_anchor_note` = 「部分时间，仅作锚点」；`sent_time_unknown: true` | 原文是审计证据，不归一化、不推算日期；`warnings` 记一类 |
-| 时间（留空 / `--:--`） | `sent_at: null`、`sent_time_unknown: true`、记录的 `timestamp: null`；`captured_at` 才是 relay/采集时钟 | 缺口记 `reason=sent_time_unknown`，`messages_on_day` 跳过该行；强承诺段被 `assert_honest` 拒绝 |
+| 时间（留空 / `--:--`） | `sent_at: null`、`sent_time_unknown: true`、记录的 `timestamp: null`；`captured_at` 才是 relay/采集时钟 | relay 缺口记 `reason=missing_time`，`messages_on_day` 跳过该行；强承诺段被 `assert_honest` 拒绝 |
 | 正文 | `text`、`content_hash` | 逐行保留 |
 | `id=` / `uid=` / `screenshot_seq=` / `line_no=` | `platform_id` / `sender_id` / `screenshot_seq` / `ocr_line_no` | 去重键与身份的稳定性来源；无 `id=` 时派生键含粘贴行号，有截图序号则以它为准；`line_no=` 与派生 id 用途不同，并存 |
 | `to=` 或正文里的 @ | `addressee=me` 仅当昵称与 `--owner-name` 完全一致；`to=` 指向别人记 `other`；其余 `none` | OCR 认错的 @ 不升级为点名，标 `addressee_ocr_degraded: true` 并降为 `none`；@ 整个丢了无法检测，只能保持 `none` |
@@ -81,7 +84,8 @@ python wechat_summary.py relay --from-ocr \
 
 输出 JSON 给出 `counts.accepted_lines / written_messages / rejected_lines /
 sent_time_unknown_lines / possible_duplicates / cross_sender_same_text / dropped_duplicates`、
-`gaps`（含 `anchor_no_date` / `missing_time`）、`warnings`、逐行 `rejected`，以及 `dedupe_key`。`--out` 已存在直接拒绝覆盖，每批换新文件名。普通转贴不带 `--from-ocr` 时
+`gaps`（`kind=anchor_no_date`/`missing_time`，`reason=anchor_without_date`/`missing_time`，
+两者 `reason_parent=sent_time_unknown`）、`warnings`、逐行 `rejected`，以及 `dedupe_key`。`--out` 已存在直接拒绝覆盖，每批换新文件名。普通转贴不带 `--from-ocr` 时
 行为不变（空时间仍按旧契约拒绝）。
 
 ## 四、给 Jack 的可直接引用说明
@@ -91,13 +95,13 @@ sent_time_unknown_lines / possible_duplicates / cross_sender_same_text / dropped
 > `line_no=` 即使有 `id=` 也存进 `extra.ocr_line_no`（物理位置 vs 派生 id）；`id=screen:<hash>` 跨截图会变，同一消息两次截图以 possible_duplicate 出现，需人工或按时间锚点归并，暂不改派生规则。
 > 不实现 writer、不抓屏、不读聊天库、不发消息。统一入库走
 > `wechat_summary.py relay --from-ocr`，由它映射成 `qq_jsonl` / `Message.extra`：
-> 空时间 → `sent_at=null` + `sent_time_unknown` 缺口；@ 认错 → `addressee_ocr_degraded`
+> 空时间 → `sent_at=null` + `missing_time` 缺口，部分时间锚点 → `anchor_without_date` 缺口（两者同属 `sent_time_unknown` 总类）；@ 认错 → `addressee_ocr_degraded`
 > 且 `addressee=none`；不能解析的行带行号进 `rejected`；重复粘贴按
 > `(source_kind, group, platform_id)` 去重。
 
 ## 五、合成测试
 
 `tests/test_ocr_relay.py` 覆盖：时间缺失（含回落 `sent_time_unknown`、不被 captured_at 冒充、
-经 `qq_jsonl` 往返仍为 null）、Jack 的 12 行合成夹具（`tests/fixtures/ocr-screenshot-real.txt`）、跨工具 3 行样本与 `ocr_line_no`、跨截图 id 的 possible_duplicate、部分时间原文锚点、`--:--` 占位、gap 按类聚合、同文不同发言人单列、发言人缺失、群名缺失、同名不同人、跨群同 ID、重复行、
+经 `qq_jsonl` 往返仍为 null）、Jack 的 12 行合成夹具（`tests/fixtures/ocr-screenshot-real.txt`）、跨工具 3 行样本与 `ocr_line_no`、跨截图 id 的 possible_duplicate、部分时间原文锚点、`--:--` 占位、gap 按类聚合且成因 reason 可区分、同文不同发言人单列、发言人缺失、群名缺失、同名不同人、跨群同 ID、重复行、
 OCR 认错/@丢失的 addressee 降级、无 `id=` 时相同正文不同行号拆成两条独立消息、同一 OCR 行重复粘贴仍合并、截图序号参与派生键、非 OCR 模式不变、CLI `--from-ocr` 端到端。
 全部文本手写，无抓屏、无真实聊天数据。

@@ -116,7 +116,9 @@ class RelayResult:
                 "groups": len(self.groups),
                 "sent_time_unknown_lines": sum(
                     int(g.get("count", 0)) or 0
-                    for g in self.gaps if g.get("reason") == "sent_time_unknown"
+                    for g in self.gaps
+                    if g.get("reason") in ("sent_time_unknown", "missing_time", "anchor_without_date")
+                    or g.get("reason_parent") == "sent_time_unknown"
                 ),
             },
             "groups": list(self.groups),
@@ -130,7 +132,7 @@ class RelayResult:
                 "只使用显式粘贴/导出的文本；数据标 reported/转述，不代表实时全群监听。",
                 "无法解析的行逐行列在 rejected，未静默丢弃；重复粘贴按主键去重并记入 dropped。",
                 "addressee 没有显式 @ 负责人标记就是 none，不从正文猜人。",
-                "时间栏留空只在 --from-ocr 下接受：sent_at=null、记 sent_time_unknown 缺口；截图/采集时钟只作归档坐标，绝不冒充 sent_at。",
+                "时间栏留空只在 --from-ocr 下接受：sent_at=null、记 missing_time/anchor_without_date 缺口（同属 sent_time_unknown 总类）；截图/采集时钟只作归档坐标，绝不冒充 sent_at。",
                 "--:-- 与空时间一样按缺失处理；HH:MM / MM-DD HH:MM / 昨天 HH:MM 只作 time_anchor 锚点，不归一化、不进 sent_at。",
                 "同文不同发言人与同文同一人分开计数：前者进 cross_sender_same_text，后者才是 possible_duplicates；重复粘贴进 dropped。",
                 "OCR 的 @ 只认 to= 或与负责人昵称完全一致的 token；认错的标 addressee_ocr_degraded 并降级为 none。",
@@ -532,7 +534,8 @@ def build_relay(
     )
     if missing:
         shown_missing = ", ".join(str(item.line_no) for item in missing[:20])
-        gap = asdict(gap_for_window("*", source_kind, None, None, "sent_time_unknown"))
+        gap = asdict(gap_for_window("*", source_kind, None, None, "missing_time"))
+        gap["reason_parent"] = "sent_time_unknown"  # 总类/兼容值，canonical 语义不变
         gap.update({
             "kind": "missing_time", "count": len(missing),
             "line_nos": [item.line_no for item in missing],
@@ -554,7 +557,8 @@ def build_relay(
     if anchors:
         line_nos = [item.line_no for item in anchors]
         shown = ", ".join(str(n) for n in line_nos[:20]) + ("…" if len(line_nos) > 20 else "")
-        gap = asdict(gap_for_window("*", source_kind, None, None, "sent_time_unknown"))
+        gap = asdict(gap_for_window("*", source_kind, None, None, "anchor_without_date"))
+        gap["reason_parent"] = "sent_time_unknown"  # 总类/兼容值，canonical 语义不变
         gap.update({
             "kind": "anchor_no_date", "count": len(anchors), "line_nos": line_nos,
             "groups": sorted({item.group for item in anchors}),

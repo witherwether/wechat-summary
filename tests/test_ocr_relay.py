@@ -52,7 +52,10 @@ class OcrContractTests(unittest.TestCase):
         self.assertIsNone(record["timestamp"])
         payload = result.to_dict()
         self.assertEqual(payload["counts"]["sent_time_unknown_lines"], 1)
-        self.assertEqual([g["reason"] for g in payload["gaps"]], ["sent_time_unknown"])
+        self.assertEqual([g["reason"] for g in payload["gaps"]], ["missing_time"])
+        self.assertTrue(all(
+            g["reason_parent"] == "sent_time_unknown" for g in payload["gaps"]
+        ))
 
     def test_undated_row_survives_qq_jsonl_with_sent_time_unknown(self):
         text = "甲群 | 阿梨 |  | OCR 没读到时间 | id=o1 uid=u-a\n"
@@ -175,9 +178,13 @@ class OcrContractTests(unittest.TestCase):
         self.assertLessEqual(len(gaps), 2)
         self.assertGreaterEqual(len(gaps), 1)
         anchor_gap = next(g for g in gaps if g.get("kind") == "anchor_no_date")
+        self.assertEqual(anchor_gap["reason"], "anchor_without_date")
+        self.assertEqual(anchor_gap["reason_parent"], "sent_time_unknown")
         self.assertEqual(anchor_gap["count"], 9)
         self.assertIn("整批锚点无日期", anchor_gap["reason_text"])
         missing_gap = next(g for g in gaps if g.get("kind") == "missing_time")
+        self.assertEqual(missing_gap["reason"], "missing_time")
+        self.assertEqual(missing_gap["reason_parent"], "sent_time_unknown")
         self.assertEqual(missing_gap["line_nos"], [4, 6, 10])
         self.assertTrue(any("部分时间，仅作锚点" in w for w in payload["warnings"]))
         self.assertEqual(payload["counts"]["sent_time_unknown_lines"], 12)
@@ -261,6 +268,8 @@ class OcrContractTests(unittest.TestCase):
         gaps = result.to_dict()["gaps"]
         self.assertEqual(len(gaps), 1)
         self.assertEqual(gaps[0]["kind"], "missing_time")
+        self.assertEqual(gaps[0]["reason"], "missing_time")
+        self.assertEqual(gaps[0]["reason_parent"], "sent_time_unknown")
         self.assertEqual(gaps[0]["line_nos"], [1, 2])
 
     def test_cross_sender_same_text_is_counted_separately(self):
