@@ -98,7 +98,10 @@ class PrivateBrief:
     @staticmethod
     def _coverage_section(lines: list[str], report: CoverageReport) -> None:
         data = report.to_dict()
-        lines += ["", "## 覆盖与缺口（口径：unknown 不估算）", ""]
+        scope = data.get("scope") or {}
+        lines += [
+            "", f"## 覆盖与缺口（口径：{_md(scope.get('day', '按天'))}、平台时钟、unknown 不估算）", "",
+        ]
         if not data["coverage"]:
             lines.append("无可用消息；覆盖率 unknown。")
         for item in data["coverage"]:
@@ -106,8 +109,9 @@ class PrivateBrief:
             shown = "unknown（缺少 live_full 分母，禁止估算）" if value == "unknown" else f"{value}"
             lines.append(
                 f"- {_md(item['group'])}｜{item['day']}：覆盖 {shown}；"
-                f"来源 {', '.join(item['source_kinds'])}；已收 {item['messages']} 条；"
-                f"最弱置信度 {item['worst_confidence']}"
+                f"来源 {', '.join(item['source_kinds'])}；当天 {item['messages']} 条；"
+                f"最弱置信度 {item['worst_confidence']}；"
+                f"possible_duplicate {item.get('possible_duplicates', 0)} 条（不计入 heard）"
             )
         if data["gaps"]:
             lines += ["", "缺口（缺口内的消息不得视为已覆盖）："]

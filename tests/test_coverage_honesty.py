@@ -402,9 +402,33 @@ class ReviewFixTests(unittest.TestCase):
         self.assertEqual(len(messages_on_day(covs, DAY.date())), 1)
         report, _ = build_coverage_report([today, tomorrow], day=DAY.date())
         item = report.groups["g-review"]
-        self.assertEqual(item["day_messages"], 1)
+        # 同一作用域：每群 messages/heard/worst_confidence/缺口全部按 day 统计。
+        self.assertEqual(item["messages"], 1)
         self.assertEqual(item["heard"], 1)
+        self.assertEqual(item["worst_confidence"], "heard")
         self.assertEqual(item["capture_time_known"], False)
+        self.assertNotIn("day_messages", item)
+        self.assertEqual(report.scope["window_messages"], 2)
+        self.assertEqual(report.scope["day_messages"], 1)
+        self.assertEqual(report.scope["from_ts"], "2026-11-26T00:00:00+08:00")
+        self.assertEqual(report.scope["to_ts"], "2026-11-27T00:00:00+08:00")
+        self.assertTrue(all(g["from_ts"] == "2026-11-26T00:00:00+08:00" for g in report.gaps))
+
+    def test_possible_duplicate_not_counted_as_heard(self):
+        first = self._message_for_review(self._cov(platform_id="m1", confidence="heard"))
+        # 同文、不同主键：merge_messages 会把后一条标 possible_duplicate。
+        second = self._message_for_review(self._cov(platform_id="m2", confidence="heard"))
+        second.extra["collection_method"] = "relay"
+        apply_canonical_fields(first, source_ref="fixture#1")
+        apply_canonical_fields(second, source_ref="fixture#2")
+        report, merged = build_coverage_report([first, second], day=DAY.date())
+        self.assertEqual(len(merged.duplicates), 1)
+        self.assertEqual(report.groups["g-review"]["messages"], 2)
+        self.assertEqual(report.groups["g-review"]["heard"], 1)
+        self.assertEqual(report.groups["g-review"]["possible_duplicates"], 1)
+        self.assertEqual(len(report.duplicates), 1)
+        self.assertTrue(second.extra["possible_duplicate"])
+        self.assertFalse(first.extra["possible_duplicate"])
 
 
 if __name__ == "__main__":

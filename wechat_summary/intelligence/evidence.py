@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timedelta
 from typing import Any, Iterable, Mapping, Sequence
 
 from ..models import Message
@@ -240,6 +240,7 @@ class CoverageReport:
 
     groups: dict[str, dict[str, Any]] = field(default_factory=dict)
     gaps: list[dict[str, Any]] = field(default_factory=list)
+    scope: dict[str, Any] = field(default_factory=dict)
     cursors: dict[str, str] = field(default_factory=dict)
     duplicates: list[dict[str, Any]] = field(default_factory=list)
     dropped: list[dict[str, Any]] = field(default_factory=list)
@@ -251,6 +252,7 @@ class CoverageReport:
             "schema_version": 1,
             "denominator_policy": "only live_full with an explicit sent count; otherwise unknown",
             "coverage": [dict(v) for v in self.groups.values()],
+            "scope": dict(self.scope),
             "gaps": list(self.gaps),
             "cursors": dict(self.cursors),
             "duplicates": list(self.duplicates),
@@ -270,6 +272,31 @@ def _gap_dict(gap: Gap, *, reason_text: str = "") -> dict[str, Any]:
         "reason": gap.reason,
         "reason_text": reason_text or gap.reason,
     }
+
+
+def _day_bounds(
+    day: date,
+    messages: Sequence[CoverageMessage],
+    window_from: Any,
+    window_until: Any,
+) -> tuple[str | None, str | None]:
+    """缺口边界用当天的真实时区，不能沿用整个窗口的起止，避免跨天混算。"""
+    offset = ""
+    for message in messages:
+        parsed = datetime.fromisoformat(message.sent_at)
+        if parsed.tzinfo is not None:
+            delta = parsed.utcoffset() or timedelta(0)
+            sign = "+" if delta >= timedelta(0) else "-"
+            seconds = abs(int(delta.total_seconds()))
+            offset = f"{sign}{seconds // 3600:02d}:{(seconds % 3600) // 60:02d}"
+            break
+    if not offset:
+        return (
+            str(window_from) if window_from is not None else None,
+            str(window_until) if window_until is not None else None,
+        )
+    next_day = day + timedelta(days=1)
+    return f"{day.isoformat()}T00:00:00{offset}", f"{next_day.isoformat()}T00:00:00{offset}"
 
 
 def build_coverage_report(
@@ -297,11 +324,24 @@ def build_coverage_report(
                 model.extra["possible_duplicate"] = True
     report = CoverageReport()
 
-    groups: dict[str, list[CoverageMessage]] = {}
-    for cov in merged.messages:
-        groups.setdefault(cov.group, []).append(cov)
-    # coverage() does no filtering: scope the counts to this day/platform clock first.
+    # 单一作用域：报告和每群统计全部按 day（平台时钟 sent_at）过滤。
+    # 窗口总量只放在 scope 里、用自述名字，不进入任何覆盖率 dict。
     day_messages = messages_on_day(merged.messages, day)
+    groups: dict[str, list[CoverageMessage]] = {}
+    for cov in day_messages:
+        groups.setdefault(cov.group, []).append(cov)
+    from_ts, to_ts = _day_bounds(day, day_messages, window_from, window_until)
+    report.scope = {
+        "day": day.isoformat(),
+        "basis": "sent_at (platform clock)",
+        "from_ts": from_ts,
+        "to_ts": to_ts,
+        "window_messages": len(merged.messages),
+        "day_messages": len(day_messages),
+        "window_from": str(window_from) if window_from is not None else None,
+        "window_until": str(window_until) if window_until is not None else None,
+        "audit_scope": "duplicates/dropped/cursors/edges are window-wide audit lists",
+    }
     for group, group_messages in groups.items():
         kinds = sorted({m.source_kind for m in group_messages})
         source_kind = kinds[0] if len(kinds) == 1 else "relay"  # 混合来源不给分母
@@ -309,7 +349,12 @@ def build_coverage_report(
         # 非 live_full 或混合来源的分母不可用：连原始值也不展示，避免被误读成覆盖率。
         if len(kinds) > 1 or source_kind not in FULL_SOURCES:
             sent = None
-        heard = sum(1 for m in day_messages if m.group == group and m.confidence == "heard")
+        # 重复行不算独立证据：它们只进 possible_duplicates 计数，不抬高分母分子。
+        heard = sum(
+            1 for m in group_messages
+            if m.confidence == "heard" and not m.possible_duplicate
+        )
+        possible_duplicates = sum(1 for m in group_messages if m.possible_duplicate)
         value = coverage(group, day, heard=heard, sent=sent, source_kind=source_kind)
         report.groups[group] = {
             "group": group,
@@ -317,19 +362,13 @@ def build_coverage_report(
             "source_kinds": kinds,
             "source_kind": source_kind,
             "heard": heard,
+            "possible_duplicates": possible_duplicates,
             "messages": len(group_messages),
             "sent": sent,
             "coverage": value,
             "worst_confidence": worst_confidence(group_messages),
             "capture_time_known": all(m.captured_at != UNRECORDED_CAPTURE for m in group_messages),
-            "day_messages": sum(1 for m in day_messages if m.group == group),
         }
-        from_ts = str(window_from) if window_from is not None else (
-            min((m.sent_at for m in group_messages), default=None)
-        )
-        to_ts = str(window_until) if window_until is not None else (
-            max((m.sent_at for m in group_messages), default=None)
-        )
         if source_kind not in FULL_SOURCES or sent is None:
             report.gaps.append(_gap_dict(gap_for_window(
                 group, source_kind, from_ts, to_ts, "not_full_source",
@@ -400,7 +439,8 @@ def build_coverage_report(
 
     report.notes.extend([
         "coverage 的分母只接受 live_full 来源且调用方显式给出的 sent；其他情况一律 unknown，不估算；full 来源显式 sent=0 是 n/a。",
-        f"heard 已按 sent_at（平台时钟）过滤到 {day.isoformat()} 与对应群后再传给 coverage()；sent 必须由调用方按同一天提供。",
+        f"本报告的每群字段（messages/heard/possible_duplicates/worst_confidence/capture_time_known/缺口）统一按 {day.isoformat()} 与平台时钟 sent_at 统计；窗口总量只放在 scope.window_messages，不作为任何分母。",
+        "heard 排除 possible_duplicate=True 的行；重复证据单列 possible_duplicates，不抬高覆盖率分子。sent 必须由调用方按同一天提供。",
         "tombstone（content_removed）内容不可引用：置信度强制降为 reported，heard/observed 段会被 assert_honest 拒绝。",
         "置信度是消息属性，段落聚合取 min()；一条 reported 会让整段降级。",
         "content_hash 跨主键碰撞只标 possible_duplicate；同主键重复记录在 dropped，不静默丢弃。",

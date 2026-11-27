@@ -214,6 +214,8 @@ source:
 
 `brief.json` / `brief.md` 与四条 `ask` 命令都带 `coverage` 段，按 `coverage(group, day)` 给出每个群当天的覆盖率与缺口。**分母只接受 `live_full` 来源且调用方显式提供的 `sent`**；用户导出、转述、NTQQ 明文副本、`live_at` 一律 `unknown`，连原始 `sent` 都不展示，禁止按已收条数估算。`unknown` 是「不知道」；`live_full` 来源显式报 `sent=0` 是「这天确实没有消息」，返回 `n/a`，两者不得混用。当前仓库没有任何 `live_full` 适配器，所以实际输出恒为 `unknown`。
 
+每条 `coverage` 记录的 `messages`、`heard`、`possible_duplicates`、`worst_confidence`、`capture_time_known` 和缺口都统一按同一天（平台时钟 `sent_at`）统计；整个窗口的总条数只放在 `scope.window_messages`，绝不混进覆盖率字典当分母。`heard` 排除 `possible_duplicate=True` 的行，重复证据只在 `possible_duplicates` 单列；窗口级的 `duplicates`/`dropped`/`cursors`/`edges` 审计清单在 `scope.audit_scope` 标明。缺口边界也收缩到当天（`scope.from_ts` / `to_ts`）。
+
 `coverage()` 签名不含消息列表，本身不过滤：`heard` 与 `sent` 必须由调用方先按同一群、同一天（平台时钟 `sent_at`）统计好再传入；`evidence.py` 先用 `messages_on_day` 过滤，并把当天条数写进 `coverage.day_messages`，传错日期的统计无法悄悄通过。
 
 出稿前执行 `assert_honest`：若某个段落标题承诺的采集强度（`claimed`）高于段内最弱消息，就抛 `AssertionError` 拒绝出稿，不降级成警告。标题默认按 `reported` 处理；只有明确写「亲耳听到 / heard」或「实测 / observed」才会提高承诺。空段落只允许 `reported`——强承诺没有证据就拒绝；`assert_honest([])` 允许，零段落即零承诺；未知 `claimed` 是 `ValueError`，不走静默兜底。tombstone（`content_removed`）事件保留但内容不可引用：`evidence.py` 把它的置信度降为 `reported`，`assert_honest` 还会在 heard/observed 段直接拒绝。策略表 `ALLOWED_CLAIM` 在导入时自检，缺键或非法值直接报错。`brief` 在构建与落盘前各验一次，`ask` 在组装响应前验一次；CI 另跑 `python scripts/honesty_gate.py`，冻结接口并断言上述反向用例。配置可显式提高标题承诺故意做负向测试，但那会让含低置信消息的简报出不了稿。
