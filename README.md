@@ -236,7 +236,7 @@ python wechat_summary.py brief --source-qq-jsonl examples/qq-neutral.jsonl \
 
 ## 把粘贴/导出文字转成可归档数据（`relay`）
 
-你进得去但 bot 进不去的群，用 `relay` 把 `群名 | 发言人 | 时间 | 正文` 或 QQ/微信导出 TXT 转成 `qq_jsonl`，再喂给 `brief` / `ask`。全部离线，`source_kind=relay|export`、`confidence=reported`，无显式 `@` 标记时 `addressee=none`；不能解析的行逐行报出，`--out` 不覆盖已有文件。三步照做与字段口径见 [docs/qq-support.md](docs/qq-support.md) 的「30 秒喂一批」。
+你进得去但 bot 进不去的群，用 `relay` 把 `群名 | 发言人 | 时间 | 正文` 或 QQ/微信导出 TXT 转成 `qq_jsonl`，再喂给 `brief` / `ask`。全部离线，`source_kind=relay|export`、`confidence=reported`，无显式 `@` 标记时 `addressee=none`；不能解析的行逐行报出，`--out` 不覆盖已有文件。三步照做与字段口径见 [docs/qq-support.md](docs/qq-support.md) 的「30 秒喂一批」。截图 OCR 只产出同样的文本行，加 `--from-ocr` 走同一入库口：空时间记 `sent_time_unknown`，截图时间不冒充发送时间；契约与给 OCR 侧的可引用说明见 [docs/ocr-relay-contract.md](docs/ocr-relay-contract.md)。
 
 ## 离线用户命令（`ask`）
 

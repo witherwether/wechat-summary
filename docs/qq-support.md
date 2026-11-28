@@ -251,6 +251,8 @@ python wechat_summary.py ask today --source-qq-jsonl D:/safe-export/qq-relay-202
 
 覆盖上限：导出/转贴的频率就是上限。没贴进来的群、没导出的时间段一律没有证据，不能靠本命令补缺口；带 `live_full`、`live_at`、`confidence=heard` 的来源标记按行拒绝。
 
+**截图 OCR 的统一入口（`--from-ocr`）：** OCR 侧只产出同上的文本行 `群名 | 发言人 | 时间 | 正文 [ | id=... uid=... to=@...]`，不另造 writer。加 `--from-ocr` 后时间栏允许留空：`sent_at=null`、记 `sent_time_unknown` 缺口，截图/采集时钟只作归档坐标，绝不写进 `sent_at`；发言人缺失按行 `rejected`，不猜身份；OCR 认错的 @ 标 `addressee_ocr_degraded` 并降为 `none`。去重、拒绝行号与输出格式沿用上面全部规则。完整契约与给 OCR 侧的可引用说明见 [docs/ocr-relay-contract.md](ocr-relay-contract.md)。
+
 ## 证据字段、覆盖率口径与诚实断言
 
 三个 QQ 适配器（`qq_jsonl`、`qq_official_events`、`qq_nt`）在标准化 `Message.extra` 里写入同一组 canonical 字段；旧键（`collection_method`、`evidence_quality`、`mentions`、`quote` 等）全部保留，供旧消费者兼容。
