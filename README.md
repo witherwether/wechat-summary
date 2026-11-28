@@ -277,7 +277,7 @@ python -m unittest discover -s tests
 python scripts/honesty_gate.py   # coverage / assert_honest 契约门禁
 ```
 
-共 200 个离线测试，覆盖消息解析、群昵称、时间窗、统计、语义稿校验、8 种主题在多种场景下的渲染、端到端流程、接入流程、定时任务，以及 NOW/LATER、证据归属、QQ JSONL、NTQQ 明文 SQLite/Protobuf fixture、官方事件导出覆盖审计和加密库拒绝；另有 8 个审查回归用例钉住空强承诺、tombstone、三路同 hash 传播和 coverage 边界；新增的四条 `ask` 命令测试覆盖输出结构、证据归属、候选兴趣不固化、三态分离、取消/延期按证据更新与语音/图片/文件缺口。测试全部使用合成数据，不会定位或读取真实聊天数据库。
+共 219 个离线测试，覆盖消息解析、群昵称、时间窗、统计、语义稿校验、8 种主题在多种场景下的渲染、端到端流程、接入流程、定时任务，以及 NOW/LATER、证据归属、QQ JSONL、NTQQ 明文 SQLite/Protobuf fixture、官方事件导出覆盖审计和加密库拒绝；另有 8 个审查回归用例钉住空强承诺、tombstone、三路同 hash 传播和 coverage 边界；新增的四条 `ask` 命令测试覆盖输出结构、证据归属、候选兴趣不固化、三态分离、取消/延期按证据更新与语音/图片/文件缺口。测试全部使用合成数据，不会定位或读取真实聊天数据库。
 
 ## 技术栈
 
