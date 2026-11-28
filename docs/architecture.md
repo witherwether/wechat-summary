@@ -58,7 +58,7 @@ decrypted_dir          json / jsonl            qq_nt        qq_official_events
 这次没有复制一套统计或渲染器，也没有把微信解析器改名冒充通用解析。平台特定部分留在适配器内：
 
 - `sources/qq_jsonl.py`：用户主动导出/脱敏的中立记录，证据质量 `reported`。
-- `sources/qq_nt.py`：明文 NTQQ 群消息表和常见 Protobuf 段，证据质量 `observed`；加密、取钥不在层内。
+- `sources/qq_nt.py`：明文 NTQQ 群消息表和实测 L2 的 40800 段（`45101` 正文、`45002` 类型、`45102/45105` @、`47423` 引用、`47403` varint uin），证据质量 `observed`；缺正文记 `body_missing`，无发送者记 `system`/`sender_unknown`，加密、取钥不在层内。
 - `sources/qq_official_events.py`：只读官方网关事件导出，证据质量 `reported`；去重键含 bot/群/消息 ID，保留采集游标、缺口和健康状态，不联网、不产生事件。
 - `intelligence/models.py`：`Group`、`Speaker`、`Evidence`、`PersonProfile`、`GroupEvent`、`TriageResult`。
 - `intelligence/triage.py`：保守规则；默认 LATER，结构性 @/回复/私聊和高置信元数据优先，关键词只给中置信度。

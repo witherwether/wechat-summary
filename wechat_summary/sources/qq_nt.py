@@ -124,34 +124,42 @@ def parse_qq_body(body: Any) -> tuple[str, str, dict[str, Any]]:
     kinds: list[str] = []
     mentions: list[dict[str, Any]] = []
     quote: dict[str, Any] = {}
+    warnings: list[str] = []
     try:
         top = pb_fields(raw)
         for number, wire, segment in top:
             if number != 40800 or wire != 2:
                 continue
+            # L2 wire format (measured on 9.9.37): 40800 wraps 45001 marker, 45002 type,
+            # 45101 body, 45102/45105 mentions, 45402 filename, 47402/47403/47423 quote.
             fields = _field_map(segment)
             content_type = _int(fields.get(45002))
             text = _text(fields.get(45101))
-            if 45300 in fields or 45301 in fields or 45302 in fields:
-                mentions.append({
-                    "uid": _text(fields.get(45301)),
-                    "qq": _int(fields.get(45302)),
-                    "is_all": _int(fields.get(45300)) == 2,
-                    "name": text.lstrip("@"),
-                })
-            if content_type == 7 or 47413 in fields or 47402 in fields:
+            if content_type == 1 and not text:
+                # A missing body is a data defect, not a reason to abort the batch.
+                warnings.append("body_missing")
+            if _int(fields.get(45102)) == 2:
+                for raw_uid in fields.get(45105) or []:
+                    uid = _text([raw_uid])
+                    if uid:
+                        mentions.append({
+                            "uid": uid, "qq": 0, "is_all": False, "name": uid.lstrip("@"),
+                        })
+            nested = next((v for v in fields.get(47423) or [] if isinstance(v, (bytes, bytearray))), None)
+            if nested is not None or content_type == 7:
+                nested_fields = _field_map(bytes(nested)) if nested is not None else {}
+                # 47403 is a varint uin, NOT a uid string; do not pretend otherwise.
                 quote = {
                     "seq": _int(fields.get(47402)),
-                    "sender_id": _text(fields.get(47403)),
-                    "text": _text(fields.get(47413)),
+                    "sender_uin": _int(fields.get(47403)),
+                    "text": _text(nested_fields.get(45101)),
+                    "type": _int(nested_fields.get(45002)),
                 }
                 if not text:
                     kinds.append("quote")
                     continue
-            if content_type == 8:
-                text = _text(fields.get(80900)) or text
-            elif content_type in (2, 3, 4, 5, 6):
-                filename = _text(fields.get(45402)) + _text(fields.get(45419))
+            if content_type in (2, 3, 4, 5, 6):
+                filename = _text(fields.get(45402))
                 if filename:
                     text = filename
             kind = {
@@ -166,6 +174,9 @@ def parse_qq_body(body: Any) -> tuple[str, str, dict[str, Any]]:
     except (ValueError, TypeError) as exc:
         return "unknown", "[无法解析的 QQ 消息]", {"parse_warning": str(exc)[:120]}
 
+    if warnings:
+        extra["warnings"] = list(dict.fromkeys(warnings))
+        extra["parse_warning"] = "body_missing" if "body_missing" in warnings else warnings[0]
     if quote:
         extra["quote"] = quote
     if mentions:
@@ -186,7 +197,7 @@ def parse_qq_body(body: Any) -> tuple[str, str, dict[str, Any]]:
         "file": "[文件]", "forward": "[合并转发]", "link": "[链接]", "quote": "[引用回复]",
         "system": "[系统消息]", "unknown": "[未识别 QQ 消息]",
     }
-    if not text:
+    if not text and "body_missing" not in warnings:
         text = placeholders[mtype]
     elif mtype in ("image", "voice", "video", "emoji", "file", "forward", "link"):
         text = placeholders[mtype] + " " + text
@@ -345,8 +356,9 @@ class QqNtSource(Source):
         code = self._where_chat(chat)
         members = self.members(chat.id)
         # rowid 是 source_ref；不是消息正文，也不是平台消息 ID。
-        columns = ["rowid", "40001", "40003", "40020", "40021", "40050", "40800", *self._select_columns]
-        selected = ", ".join(f'"{c}"' for c in columns)
+        columns = ["40001", "40003", "40020", "40021", "40050", "40800", *self._select_columns]
+        # Alias rowid explicitly: quoted "rowid" can collide with a numeric column name in dict(row).
+        selected = "rowid AS nt_rowid, " + ", ".join(f'"{c}"' for c in columns)
         sql = (
             f'SELECT {selected} FROM group_msg_table WHERE "40021" = ? '
             'AND (("40050" >= ? AND "40050" < ?) OR "40050" IS NULL OR "40050" = 0) '
@@ -357,11 +369,16 @@ class QqNtSource(Source):
             values = dict(row)
             uid = str(values.get("40020") or "").strip()
             qq = str(values.get("40033") or "").strip()
-            sender_id = uid or qq or "unknown"
+            # 实测有约 1.5% 的行没有发送者；绝不继承上一条，也不挂到 "unknown" 人身上。
+            sender_unknown = not (uid or qq)
+            sender_id = "" if sender_unknown else (uid or qq)
             member = members.get(sender_id)
             card = str(values.get("40090") or "").strip()
             nick = str(values.get("40093") or "").strip()
-            sender_name = card or nick or (member.display() if member else "") or qq or uid or "未知成员"
+            sender_name = (
+                "系统消息" if sender_unknown
+                else card or nick or (member.display() if member else "") or qq or uid or "未知成员"
+            )
             mtype, text, extra = parse_qq_body(values.get("40800"))
             raw_ts = values.get("40050")
             # 没有数据库时间就是 None，绝不用读取时间 captured_at 冒充平台时间。
@@ -392,6 +409,11 @@ class QqNtSource(Source):
                 "qq_subtype": values.get("40012"),
                 "at_flag": values.get("40100"),
             })
+            if sender_unknown:
+                # 宁可显示系统消息，也不要污染人物画像或 coverage 计数。
+                mtype = "system"
+                extra["sender_unknown"] = True
+                extra["exclude_from_profiles"] = True
             outer_reply = values.get("40850")
             if outer_reply:
                 extra.setdefault("quote", {})["seq"] = outer_reply
@@ -415,7 +437,7 @@ class QqNtSource(Source):
             # ntqq_plaintext_copy → ntqq_db；离线副本没有逐条采集时间，captured_at 留空。
             apply_canonical_fields(
                 message,
-                source_ref=f"qq_nt:{self.path.name}:rowid:{values.get('rowid')}",
+                source_ref=f"qq_nt:{self.path.name}:rowid:{values.get('nt_rowid')}",
                 owner_ids=self.me.get("ids") or (),
                 owner_names=self.me.get("names") or (),
             )

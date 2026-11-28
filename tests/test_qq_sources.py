@@ -39,16 +39,21 @@ def vb(number: int, value: str | bytes) -> bytes:
 
 
 def text_body(text: str, *, mention_owner=False) -> bytes:
-    segment = vi(45002, 1) + vb(45101, text)
+    # L2: 45001 marker, 45002 type, 45101 body, 45102==2 + 45105 mention uid.
+    segment = vi(45001, 1) + vi(45002, 1) + vb(45101, text)
     if mention_owner:
-        segment += vb(45301, "u-owner")
+        segment += vi(45102, 2) + vb(45105, "u-owner")
     return vb(40800, segment)
 
 
 def reply_body(text: str) -> bytes:
-    reply = vi(45002, 7) + vi(47402, 100) + vb(47403, "u-owner") + vb(47413, "周五发版")
-    text_segment = vi(45002, 1) + vb(45101, text)
-    return vb(40800, reply) + vb(40800, text_segment)
+    nested = vi(45001, 1) + vi(45002, 1) + vb(45101, "周五发版")
+    # 47403 is a varint uin; quote body lives in nested 47423, never 47413.
+    segment = (
+        vi(45001, 1) + vi(45002, 7) + vi(47402, 100) + vi(47403, 10001)
+        + vb(47423, nested) + vb(45101, text)
+    )
+    return vb(40800, segment)
 
 
 def build_fixture(root: Path) -> tuple[Path, Path]:
@@ -97,7 +102,8 @@ class ProtobufTests(unittest.TestCase):
         kind, text, extra = parse_qq_body(reply_body("请确认"))
         self.assertEqual(kind, "quote")
         self.assertEqual(text, "请确认")
-        self.assertEqual(extra["quote"]["sender_id"], "u-owner")
+        self.assertEqual(extra["quote"]["text"], "周五发版")
+        self.assertEqual(extra["quote"]["sender_uin"], 10001)
         kind, text, _ = parse_qq_body(vb(40800, vi(45002, 3) + vb(45402, "方案.pdf")))
         self.assertEqual(kind, "file")
         self.assertIn("方案.pdf", text)

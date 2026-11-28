@@ -1,0 +1,58 @@
+{
+ "group": "999000111",
+ "note": "all content is invented; encoding follows the measured 40800 wire structure",
+ "db": "C:\\Users\\ASUS\\work\\ntqq-l2\\fixtures\\synthetic_nt_msg_l2.db",
+ "group_info_db": "C:\\Users\\ASUS\\work\\ntqq-l2\\fixtures\\synthetic_group_info_l2.db",
+ "messages": [
+  {
+   "rowid": 990001,
+   "seq": 100,
+   "sender_uid": "u_0123456789abcdef0123",
+   "sender_uin": 10001,
+   "sent_at": "2026-11-26T09:00:00+08:00",
+   "outer_type_40011": 2,
+   "at_flag_40100": 0,
+   "body_40800_hex": "82f61334c8fc1501d0fc1501ea821624e591a8e4ba94e58f91e78988efbc8ce8b081e79bafe59b9ee5bd92e6b58be8af95efbc9ff0821600",
+   "body_40800_len": 56,
+   "body_sha1_16": "b4cb2ff9776d0667",
+   "kind": "text"
+  },
+  {
+   "rowid": 990002,
+   "seq": 101,
+   "sender_uid": "u_0123456789abcdef0124",
+   "sender_uin": 10002,
+   "sent_at": "2026-11-26T09:01:00+08:00",
+   "outer_type_40011": 2,
+   "at_flag_40100": 0,
+   "body_40800_hex": "82f6136dc8fc1501d0fc1507ea821624e68891e69da5e79bafefbc8c313620e782b9e5898de7bb99e4bda0e7bb93e8aebae38082d0921764d89217914efa931730c8fc1501d0fc1501ea821624e591a8e4ba94e58f91e78988efbc8ce8b081e79bafe59b9ee5bd92e6b58be8af95efbc9f",
+   "body_40800_len": 113,
+   "body_sha1_16": "9e74f2df26a4080b",
+   "kind": "quote"
+  },
+  {
+   "rowid": 990003,
+   "seq": 102,
+   "sender_uid": "u_0123456789abcdef0124",
+   "sender_uin": 10002,
+   "sent_at": "2026-11-26T09:02:00+08:00",
+   "outer_type_40011": 2,
+   "at_flag_40100": 1,
+   "body_40800_hex": "82f6135ec8fc1501d0fc1501ea82163440e998bfe6a2a820e78eafe5a283e5b7b2e7bb8fe5b0b1e7bbaaefbc8ce4bda0e794a82073746167696e672d3320e5b0b1e8a18cf08216028a831616755f3031323334353637383961626364656630313233",
+   "body_40800_len": 98,
+   "body_sha1_16": "c3e5e32a94e1ac58",
+   "kind": "mention"
+  }
+ ],
+ "field_map": {
+  "45001": "segment marker (always 1 in the sample)",
+  "45002": "content type: 1 text, 2 image, 3 file, 4 voice, 5 video, 6 emoji, 7 quote, 8 system, 10 link, 16 forward",
+  "45101": "segment text (utf-8); present only for types 1 and 7",
+  "45102": "0 plain, 1 at-all?, 2 has @-mention uid list (45105)",
+  "45105": "mentioned user's 24-byte uid",
+  "45402": "file name for type 3",
+  "47402": "quoted message seq",
+  "47403": "quoted sender uin",
+  "47423": "quoted message body (same 45001/45002/45101 shape)"
+ }
+}
