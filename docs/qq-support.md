@@ -198,11 +198,13 @@ source:
 
 `doctor` 的 `coverage` 段给出：去重键（`平台|bot|群 OpenID|消息 ID`）、接受/重复/重叠补采计数、被忽略的社区事件名、逐群游标、缺口列表、最近来源健康状态和字段缺失降级列表。缺口和降级**不会**被写成“已覆盖”。同名不同人、跨群同消息 ID、断线重连后重叠补采、字段缺失均由合成测试覆盖。
 
+JSONL 只是容器：`extra.source_kind` 与 `extra.confidence` 会透传到 canonical 证据字段。因此一份 NTQQ 库导出的 JSONL 仍是 `source_kind=ntqq_db` / `confidence=observed`，不会被降级成 `user_export` / `reported`；未声明才走 fail-closed 默认。任何自称 `live_full` / `live_at` 的声明都不会获得分母，覆盖率仍按来源口径计算。
+
 ## NTQQ 40800 的 L2 字段口径（实测结构，合成夹具验证）
 
 适配器按 9.9.37 实测的 L2 结构解析，不再使用早期假设：正文在 `45101`（`40800` 只是外层容器），类型在 `45002`，@ 人是 `45102==2` + `45105` 的 uid，文件名 `45402`，引用正文在 `47423{45001,45002,45101}`；`47403` 是 varint uin 不是 uid 字符串。仓库里没有 `47413` / `45300/45301/45302` 的读取假设。
 
-两类脏数据按显式规则处理，绝不中断整批：`type=1` 但 `45101` 为空 → 正文空串 + `warnings: body_missing`；没有发送者的行（实测约 1.5%，多为 `outer_type=5`）→ `kind=system`、`sender_id` 为空、`sender_unknown=true`，不继承上一条发言人，也不进人物画像或覆盖率计数。测试用 `tests/fixtures/` 下的三条**虚构** L2 消息，真实正文不进仓库。字段语义仍是 `ntqq_db=observed`、`coverage=unknown`、`captured_at≠sent_at`；强承诺段拒 observed。
+两类脏数据按显式规则处理，绝不中断整批：`type=1` 但 `45101` 为空 → 正文空串 + `warnings: body_missing`；没有发送者的行（实测约 1.5%，多为 `outer_type=5`）→ `kind=system`、`sender_id` 为空、`sender_unknown=true`，不继承上一条发言人，也不进人物画像或覆盖率计数。测试从受版本控制的 `tests/fixtures/fixtures_manifest.json` 在临时目录现场生成三条**虚构** L2 合成库（`.db` 被 `.gitignore` 排除，不依赖工作区残留文件），真实正文不进仓库。字段语义仍是 `ntqq_db=observed`、`coverage=unknown`、`captured_at≠sent_at`；强承诺段拒 observed。
 
 ## 三层采集语义与 NTQQ 仅统计路径
 

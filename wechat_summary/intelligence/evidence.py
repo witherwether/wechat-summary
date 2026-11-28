@@ -91,16 +91,19 @@ def _owner_tokens(owner_ids: Iterable[str], owner_names: Iterable[str]) -> froze
 
 
 def source_kind_for_method(collection_method: Any, *, declared: Any = None) -> tuple[SourceKind, bool]:
-    """返回 (source_kind, conflict)。declared 只用于审计，永远不能升级来源。"""
+    """返回 (source_kind, conflict)。显式声明的非 full 来源（如 ntqq_db）会被保留，
+    因为 JSONL 只是容器；但任何声明都不能把自己升级成 live_full/live_at 等 full 来源。"""
     method = str(collection_method or "").strip().lower()
     derived = METHOD_TO_SOURCE_KIND.get(method, UNKNOWN_METHOD_SOURCE_KIND)
     declared_kind = str(declared or "").strip().lower()
     conflict = bool(declared_kind) and declared_kind not in SOURCE_KINDS
     if declared_kind in SOURCE_KINDS and declared_kind != derived:
-        conflict = True
-    # 关键护栏：任何离线方式都不能因为 declares=live_full 而获得分母。
-    if derived not in FULL_SOURCES and declared_kind in FULL_SOURCES:
-        conflict = True
+        # A JSONL export of an NTQQ DB must keep its provenance; allow an explicit
+        # declaration to stand unless it tries to upgrade to a full source.
+        if declared_kind in FULL_SOURCES and derived not in FULL_SOURCES:
+            conflict = True  # 关键护栏：离线方式不能靠自称 live_full 拿到分母
+        else:
+            return declared_kind, False
     return derived, conflict
 
 

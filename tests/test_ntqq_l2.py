@@ -1,6 +1,7 @@
 """按实测 L2 结构验证 NTQQ 适配器；只用合成的 40800 夹具，不含真实正文。"""
 from __future__ import annotations
 
+import json
 import sqlite3
 import sys
 import tempfile
@@ -23,8 +24,7 @@ from wechat_summary.sources.qq_nt import parse_qq_body  # noqa: E402
 from wechat_summary.window import compute_window  # noqa: E402
 
 TZ = timezone(timedelta(hours=8))
-DB = ROOT / "tests" / "fixtures" / "synthetic_nt_msg_l2.db"
-GROUP_INFO = ROOT / "tests" / "fixtures" / "synthetic_group_info_l2.db"
+MANIFEST = ROOT / "tests" / "fixtures" / "fixtures_manifest.json"
 SINCE = datetime(2026, 11, 26, tzinfo=TZ)
 UNTIL = datetime(2026, 11, 27, tzinfo=TZ)
 
@@ -35,8 +35,59 @@ def config(**over):
 
 
 class L2FixtureTests(unittest.TestCase):
+    """从受版本控制的 manifest 现场生成合成库；不依赖被 .gitignore 排除的 .db。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        root = Path(cls._tmp.name)
+        manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        cls.DB = root / "synthetic_nt_msg_l2.db"
+        con = sqlite3.connect(cls.DB)
+        con.execute(
+            'CREATE TABLE group_msg_table ('
+            '"40001" INTEGER, "40003" INTEGER, "40013" INTEGER, "40020" TEXT, "40021" TEXT, '
+            '"40033" INTEGER, "40050" INTEGER, "40090" TEXT, "40093" TEXT, "40011" INTEGER, '
+            '"40012" INTEGER, "40800" BLOB, "40850" INTEGER, "40100" INTEGER)'
+        )
+        rows = []
+        for item in manifest["messages"]:
+            stamp = int(datetime.fromisoformat(item["sent_at"]).timestamp())
+            rows.append((
+                int(item["rowid"]), int(item["seq"]), 1,
+                item["sender_uid"], manifest["group"], int(item["sender_uin"]),
+                stamp, "", "", item["outer_type_40011"], 0,
+                bytes.fromhex(item["body_40800_hex"]), None, item["at_flag_40100"],
+            ))
+        con.executemany(
+            'INSERT INTO group_msg_table (rowid, "40001", "40003", "40013", "40020", "40021", '
+            '"40033", "40050", "40090", "40093", "40011", "40012", "40800", "40850", "40100") '
+            'VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            [(r[0], r[0], *r[1:]) for r in rows],  # rowid == manifest rowid
+        )
+        con.commit()
+        con.close()
+        cls.GROUP_INFO = root / "synthetic_group_info_l2.db"
+        con = sqlite3.connect(cls.GROUP_INFO)
+        con.execute('CREATE TABLE group_list ("60001" TEXT, "60007" TEXT)')
+        con.execute("INSERT INTO group_list VALUES (?, ?)", (manifest["group"], "合成 L2 群"))
+        con.execute(
+            'CREATE TABLE group_member3 ("60001" TEXT, "1000" TEXT, "1002" INTEGER, "64003" TEXT, "20002" TEXT)'
+        )
+        for index, uid in enumerate(sorted({m["sender_uid"] for m in manifest["messages"]})):
+            con.execute(
+                "INSERT INTO group_member3 VALUES (?,?,?,?,?)",
+                (manifest["group"], uid, 10000 + index, "", "合成成员"),
+            )
+        con.commit()
+        con.close()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
     def test_three_synthetic_messages_text_quote_mention(self):
-        with open_source(config(), source_qq_nt=str(DB), group_info=str(GROUP_INFO)) as source:
+        with open_source(config(), source_qq_nt=str(self.DB), group_info=str(self.GROUP_INFO)) as source:
             chats = source.list_chats()
             self.assertEqual(len(chats), 1)
             messages = source.messages(chats[0], SINCE, UNTIL)
@@ -63,7 +114,7 @@ class L2FixtureTests(unittest.TestCase):
             self.assertNotEqual(mentioned.extra["sent_at"], mentioned.extra["captured_at"])
 
     def test_observed_never_supports_heard_and_coverage_unknown(self):
-        with open_source(config(), source_qq_nt=str(DB), group_info=str(GROUP_INFO)) as source:
+        with open_source(config(), source_qq_nt=str(self.DB), group_info=str(self.GROUP_INFO)) as source:
             chats = source.list_chats()
             row = source.messages(chats[0], SINCE, UNTIL)[0]
             observed = to_coverage_message(row)

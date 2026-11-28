@@ -122,6 +122,46 @@ class FieldMappingTests(unittest.TestCase):
                 self.assertEqual(msgs[0].extra["source_kind"], "ntqq_db")
                 self.assertEqual(msgs[0].extra["collection_method"], "ntqq_plaintext_copy")
 
+    def test_jsonl_preserves_explicit_ntqq_db_provenance(self):
+        """JSONL 容器不能把 ntqq_db/observed 降级成 user_export/reported。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "provenance.jsonl"
+            lines = [
+                {
+                    "record": "message", "id": "nt-1", "chat_id": "g-prov", "sender_id": "u-a",
+                    "timestamp": "2026-11-26T09:00:00+08:00", "text": "本地库原始行",
+                    "extra": {"source_kind": "ntqq_db", "confidence": "observed",
+                              "collection_method": "user_export",
+                              "captured_at": "2026-11-26T09:05:00+08:00"},
+                },
+                {
+                    "record": "message", "id": "ex-1", "chat_id": "g-prov", "sender_id": "u-b",
+                    "timestamp": "2026-11-26T09:01:00+08:00", "text": "普通导出行",
+                    "extra": {"captured_at": "2026-11-26T09:06:00+08:00"},
+                },
+            ]
+            payload = "\n".join(json.dumps(x, ensure_ascii=False) for x in lines) + "\n"
+            path.write_text(payload, encoding="utf-8")
+            with open_source(config(), source_qq_jsonl=str(path)) as source:
+                chats = source.list_chats(include_private=True)
+                messages = source.messages(chats[0], SINCE, UNTIL)
+                by_id = {m.msg_id: m for m in messages}
+                self.assertEqual(by_id["nt-1"].extra["source_kind"], "ntqq_db")
+                self.assertEqual(by_id["nt-1"].extra["confidence"], "observed")
+                self.assertEqual(by_id["nt-1"].extra["evidence_quality"], "observed")
+                self.assertEqual(by_id["ex-1"].extra["source_kind"], "export")
+                self.assertEqual(by_id["ex-1"].extra["confidence"], "reported")
+                self.assertEqual(by_id["ex-1"].extra["confidence_source"], "default_fail_closed")
+                report, _ = build_coverage_report(messages, day=DAY.date(), sent_counts={"g-prov": 10})
+                self.assertEqual(report.groups["g-prov"]["coverage"], "unknown")
+                observed = to_coverage_message(by_id["nt-1"])
+                self.assertEqual(observed.confidence, "observed")
+                with self.assertRaises(AssertionError):
+                    assert_honest([Section(title="亲耳听到", claimed="heard", messages=[observed])])
+                self.assertIsNone(assert_honest([
+                    Section(title="实测", claimed="observed", messages=[observed]),
+                ]))
+
     def test_explicit_bad_confidence_is_never_promoted(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "bad-conf.jsonl"

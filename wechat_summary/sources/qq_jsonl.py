@@ -142,12 +142,24 @@ class QqJsonlSource(Source):
             text = str(item.get("text") or "")
             # 导出方可显式声明 collection_method（如 live_at）；缺省才是 user_export。
             # 绝不把声明覆盖成 user_export，否则 live_at 会被误记为导出、掩盖来源。
+            declared_kind = str(extra.get("source_kind") or "").strip().lower()
+            declared_confidence = str(extra.get("confidence") or "").strip().lower()
+            # JSONL 只是容器：显式 source_kind/confidence 必须透传，不能把 ntqq_db
+            # 的 observed 行降级成 user_export/reported。未声明才走 fail-closed 默认。
+            evidence_quality = declared_confidence if declared_confidence in (
+                "heard", "observed", "reported", "reconstructed",
+            ) else "reported"
             extra.update({
                 "platform": "qq",
                 "collection_method": str(extra.get("collection_method") or "user_export").strip().lower(),
-                "evidence_quality": "reported",
+                "source_kind": declared_kind or "user_export",
+                "evidence_quality": evidence_quality,
                 "chat_kind": chat.kind,
             })
+            if declared_confidence in ("heard", "observed", "reported", "reconstructed"):
+                extra["confidence"] = declared_confidence
+            else:
+                extra.pop("confidence", None)  # 缺/非法值仍由 evidence.py fail-closed 到 reported
             if mtype in ("text", "quote") and "urls" not in extra:
                 urls = URL_RE.findall(text)
                 if urls:
