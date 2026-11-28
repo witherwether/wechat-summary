@@ -51,11 +51,15 @@ def _reply_to_owner(message: Message, policy: TriagePolicy) -> bool:
     if message.extra.get("reply_to_owner") is True:
         return True
     quote = message.extra.get("quote") or {}
-    return (
-        str(quote.get("sender_id") or "") in policy.owner_ids and bool(quote.get("sender_id"))
-    ) or (
-        str(quote.get("sender_name") or "") in policy.owner_names and bool(quote.get("sender_name"))
-    )
+    if not isinstance(quote, dict):
+        return False
+    # 47403 varint uin 由 parse_qq_body 镜像到 sender_id；sender_uin 兼容旧/外部输入。
+    quote_ids = {
+        str(quote.get(key) or "")
+        for key in ("sender_id", "sender_uin")
+    } - {""}
+    quote_names = {str(quote.get("sender_name") or "")} - {""}
+    return bool(quote_ids & policy.owner_ids) or bool(quote_names & policy.owner_names)
 
 
 # 公开别名：离线命令层复用同一套结构证据判定，避免两处规则各自漂移。

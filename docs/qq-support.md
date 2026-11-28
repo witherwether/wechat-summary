@@ -202,7 +202,7 @@ JSONL 只是容器：`extra.source_kind` 与 `extra.confidence` 会透传到 can
 
 ## NTQQ 40800 的 L2 字段口径（实测结构，合成夹具验证）
 
-适配器按 9.9.37 实测的 L2 结构解析，不再使用早期假设：正文在 `45101`（`40800` 只是外层容器），类型在 `45002`，@ 人是 `45102==2` + `45105` 的 uid，文件名 `45402`，引用正文在 `47423{45001,45002,45101}`；`47403` 是 varint uin 不是 uid 字符串。仓库里没有 `47413` / `45300/45301/45302` 的读取假设。
+适配器按 9.9.37 实测的 L2 结构解析，不再使用早期假设：正文在 `45101`（`40800` 只是外层容器），类型在 `45002`，@ 人是 `45102==2` + `45105` 的 uid，文件名 `45402`，引用正文在 `47423{45001,45002,45101}`；`47403` 是 varint uin 不是 uid 字符串。仓库里没有 `47413` / `45300/45301/45302` 的读取假设。非零 `47403` 会镜像成 `quote.sender_id`（同时保留 `quote.sender_uin`），只作引用发送者的结构证据；正文里裸写名字不参与该判定，@all 也不是点名。
 
 两类脏数据按显式规则处理，绝不中断整批：`type=1` 但 `45101` 为空 → 正文空串 + `warnings: body_missing`；没有发送者的行（实测约 1.5%，多为 `outer_type=5`）→ `kind=system`、`sender_id` 为空、`sender_unknown=true`，不继承上一条发言人，也不进人物画像或覆盖率计数。测试从受版本控制的 `tests/fixtures/fixtures_manifest.json` 在临时目录现场生成三条**虚构** L2 合成库（`.db` 被 `.gitignore` 排除，不依赖工作区残留文件），真实正文不进仓库。字段语义仍是 `ntqq_db=observed`、`coverage=unknown`、`captured_at≠sent_at`；强承诺段拒 observed。
 
@@ -210,7 +210,9 @@ JSONL 只是容器：`extra.source_kind` 与 `extra.confidence` 会透传到 can
 
 三层不能互相冒充：**本地库原始行 = `observed`**（本人账号的磁盘副本，能证明行在库里，不等于平台当时推送给你）；**用户导出/人工转贴 = `reported`**（别人或你事后给出的记录）；**`live_full` = `heard`**（只有平台当时确实推送且能证明全量的来源才可能到这一层）。`assert_honest` 拒绝把 `ntqq_db` 的 `observed` 行放进 `claimed=heard` 的段落；它们可以进 `observed` 或 `reported` 段。`coverage(group, day)` 对 `ntqq_db` 永远是 `unknown`，磁盘副本不能当分母。**正文是否入库/导出需要 fortuna 单独授权**；本节的实现默认不导出正文。
 
-`ntqq_db` 适配器写入的 canonical 字段：`source_kind=ntqq_db`、`confidence=observed`、`source_ref=qq_nt:<文件>:rowid:<rowid>`、`sent_at=` 数据库 `40050` 时间、`captured_at=` 本次读取时间。两者绝不互相冒充：数据库没给时间时 `sent_at=null` 并记 `sent_time_unknown` 缺口；读取时间缺失记 `capture_time_unknown`。同名不同人按成员 ID 分开，跨群同平台消息 ID 不合并；无时间戳行保留为证据但排组内最后、不计入当天统计。
+`ntqq_db` 适配器写入的 canonical 字段：`source_kind=ntqq_db`、`confidence=observed`、`source_ref=qq_nt:<文件>:rowid:<rowid>`、`sent_at=` 数据库 `40050` 时间、`captured_at=` 本次读取时间。两者绝不互相冒充：数据库没给时间时 `sent_at=null`、`extra.sent_time_unknown=true`，并记 `sent_time_unknown` 缺口；读取时间缺失记 `capture_time_unknown`。同名不同人按成员 ID 分开，跨群同平台消息 ID 不合并。
+
+**窗口计数口径**：`messages(chat, since, until)` 只返回 `40050 > 0` 且落在 `[since, until)` 的行；`40050 IS NULL OR 0` 的行不属于任何时间窗，窗口查询永远不返回它们，分母不会随窗口数增加。需要这批行时用 `undated_messages(chat)` 一次取全（或在最后一个窗口显式 `messages(..., include_undated=True)`，每群每个实例最多放出一次）。两路合计才等于库内行数；`stats()['undated_messages']` 与 `stats().gaps` 中的 `sent_time_unknown` 仍按真实行数统计。无时间戳行保留为证据，`messages_on_day` 跳过它们，强承诺段拒绝它们，`captured_at` 永不写成 `sent_at`。
 
 仅统计（不导出正文）：
 
@@ -263,7 +265,7 @@ python wechat_summary.py ask today --source-qq-jsonl D:/safe-export/qq-relay-202
 |---|---|---|
 | `source_kind` | `live_full` / `live_at` / `export` / `relay` / `ntqq_db` | `user_export`、`official_gateway_event_export` → `export`；`relay` → `relay`；`ntqq_db`、`ntqq_plaintext_copy` → `ntqq_db`；`live_at` 永远是 `live_at`。来源自报的 `source_kind` 只记入 `source_kind_conflict`，不能升级成 `live_full`；未知方式落到 `relay`。 |
 | `confidence` | `heard` / `observed` / `reported` / `reconstructed` | 只有显式合法值生效；缺失或非法一律 `reported`（`confidence_source=default_fail_closed`），绝不默认 `heard`。旧 `evidence_quality` 不再冒充置信度。 |
-| `addressee` | `me` / `other` / `none` | 显式值优先；否则由 `addressed_to_owner` / `addressed_to_bot` / `reply_to_owner` / `mentions` 的结构证据推导；@all 不算点名。 |
+| `addressee` | `me` / `other` / `none` | 显式值优先；否则由 `addressed_to_owner` / `addressed_to_bot` / `reply_to_owner` / `mentions` / 引用发送者（`47403`→`sender_id`/`sender_uin`）的结构证据推导；@all 不算点名，正文裸名不算证据、不能升成 `me`。 |
 | `platform_id`、`group`、`sent_at`、`captured_at` | 字符串 / `null` | 去重、分组和时间轴；`sent_at` 是平台时钟、`captured_at` 是我们的采集时钟，两者非 `null` 时都必须可被 `datetime.fromisoformat` 解析，来源没显示/记录就是 `null`（不是空字符串或哨兵）。缺采集时钟记 `capture_time_unknown`，缺平台时钟记 `sent_time_unknown`；绝不互相冒充。 |
 | `content_hash`、`content_removed`、`possible_duplicate` | 字符串 / 布尔 | 同文同 hash；撤回保留 tombstone；跨主键同 hash 标 `possible_duplicate`。 |
 

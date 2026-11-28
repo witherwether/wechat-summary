@@ -149,12 +149,17 @@ def parse_qq_body(body: Any) -> tuple[str, str, dict[str, Any]]:
             if nested is not None or content_type == 7:
                 nested_fields = _field_map(bytes(nested)) if nested is not None else {}
                 # 47403 is a varint uin, NOT a uid string; do not pretend otherwise.
+                # Mirror a non-zero uin into sender_id so triage/evidence can compare it
+                # with configured owner ids as structural evidence (quote-of-owner).
+                sender_uin = _int(fields.get(47403))
                 quote = {
                     "seq": _int(fields.get(47402)),
-                    "sender_uin": _int(fields.get(47403)),
+                    "sender_uin": sender_uin,
                     "text": _text(nested_fields.get(45101)),
                     "type": _int(nested_fields.get(45002)),
                 }
+                if sender_uin:
+                    quote["sender_id"] = str(sender_uin)
                 if not text:
                     kinds.append("quote")
                     continue
@@ -258,6 +263,8 @@ class QqNtSource(Source):
         self._chats_cache: list[Chat] | None = None
         self._members_cache: dict[str, dict[str, Member]] = {}
         self._group_names: dict[str, str] | None = None
+        # 无时间戳行不属于任何时间窗；显式 opt-in 时每群最多放出一次。
+        self._undated_emitted: set[str] = set()
 
     def close(self) -> None:
         for con in (self._con, self._group_info):
@@ -352,20 +359,54 @@ class QqNtSource(Source):
         self._members_cache[chat_id] = result
         return result
 
-    def messages(self, chat: Chat, since: datetime, until: datetime) -> list[Message]:
-        code = self._where_chat(chat)
-        members = self.members(chat.id)
+    def _row_select(self) -> str:
         # rowid 是 source_ref；不是消息正文，也不是平台消息 ID。
         columns = ["40001", "40003", "40020", "40021", "40050", "40800", *self._select_columns]
         # Alias rowid explicitly: quoted "rowid" can collide with a numeric column name in dict(row).
-        selected = "rowid AS nt_rowid, " + ", ".join(f'"{c}"' for c in columns)
+        return "rowid AS nt_rowid, " + ", ".join(f'"{c}"' for c in columns)
+
+    def _dated_rows(self, chat: Chat, since: datetime, until: datetime) -> list[sqlite3.Row]:
+        # 无时间戳行（40050 NULL/0）不属于任何 [since, until) 窗口，绝不在窗口查询里返回。
         sql = (
-            f'SELECT {selected} FROM group_msg_table WHERE "40021" = ? '
-            'AND (("40050" >= ? AND "40050" < ?) OR "40050" IS NULL OR "40050" = 0) '
-            'ORDER BY "40050", "40003", "40001"'
+            f'SELECT {self._row_select()} FROM group_msg_table WHERE "40021" = ? '
+            'AND "40050" > 0 AND "40050" >= ? AND "40050" < ? '
+            'ORDER BY "40050", "40003", "40001", rowid'
         )
+        return list(self._con.execute(
+            sql, (self._where_chat(chat), int(since.timestamp()), int(until.timestamp())),
+        ))
+
+    def _undated_rows(self, chat: Chat) -> list[sqlite3.Row]:
+        sql = (
+            f'SELECT {self._row_select()} FROM group_msg_table WHERE "40021" = ? '
+            'AND ("40050" IS NULL OR "40050" = 0) ORDER BY rowid'
+        )
+        return list(self._con.execute(sql, (self._where_chat(chat),)))
+
+    def messages(
+        self, chat: Chat, since: datetime, until: datetime, *, include_undated: bool = False,
+    ) -> list[Message]:
+        """窗口内带平台时钟的消息；无时间戳行不会随窗口数重复出现。
+
+        默认不返回无时间戳行。确需把它们并入一次全量导出时，用
+        include_undated=True（每个群每个实例最多放出一次）或独立调用
+        undated_messages(chat)；不要在每个窗口都 opt-in。
+        """
+        rows = self._dated_rows(chat, since, until)
+        if include_undated and chat.id not in self._undated_emitted:
+            rows.extend(self._undated_rows(chat))
+            self._undated_emitted.add(chat.id)
+        return self._convert_rows(chat, rows)
+
+    def undated_messages(self, chat: Chat) -> list[Message]:
+        """无时间戳行单独成桶：一次取全，sent_at 保持 None，不冒充 captured_at。"""
+        self._undated_emitted.add(chat.id)
+        return self._convert_rows(chat, self._undated_rows(chat))
+
+    def _convert_rows(self, chat: Chat, rows: list[sqlite3.Row]) -> list[Message]:
+        members = self.members(chat.id)
         result: list[Message] = []
-        for row in self._con.execute(sql, (code, int(since.timestamp()), int(until.timestamp()))):
+        for row in rows:
             values = dict(row)
             uid = str(values.get("40020") or "").strip()
             qq = str(values.get("40033") or "").strip()
@@ -396,6 +437,9 @@ class QqNtSource(Source):
                 if isinstance(quote, dict):
                     quote.pop("text", None)
                 extra["text_redacted"] = True
+            if raw_ts in (None, 0):
+                # 结构化标注：来源没有平台时钟；与 stats().gaps 的真实行数一致。
+                extra["sent_time_unknown"] = True
             extra.update({
                 "platform": "qq",
                 "collection_method": "ntqq_plaintext_copy",

@@ -9,7 +9,8 @@
 - ``confidence`` 只有显式合法值才被接受；缺失或非法一律 ``reported``，绝不默认
   ``heard``。旧的 ``evidence_quality`` 键原样保留，但不冒充置信度。
 - ``addressee`` 由显式值或 addressed_to_owner / addressed_to_bot / reply_to_owner /
-  mentions 结构证据推导，取 ``me`` / ``other`` / ``none``；@all 不是点名。
+  mentions / 引用发送者（47403）结构证据推导，取 ``me`` / ``other`` / ``none``；@all 不是点名。
+  正文里出现名字不算结构证据，不能把 addressee 升成 ``me``。
 - 去重主键 ``(source_kind, group, platform_id)``；content_hash 撞到别的主键只标
   ``possible_duplicate`` 并保留，不静默丢弃。游标按 ``source_kind × group``。
 - 覆盖率分母只能来自 ``live_full`` 且调用方显式给出 sent；否则 ``"unknown"``，
@@ -141,8 +142,17 @@ def addressee_for(
         if mentions:
             return "other"
     quote = extra.get("quote") or {}
-    if isinstance(quote, dict) and (quote.get("sender_id") or quote.get("sender_name")):
-        return "other"
+    if isinstance(quote, dict):
+        # Structured quote evidence only: 47403 varint uin is mirrored to sender_id,
+        # sender_uin is kept for audit. A name in the body is never scanned here.
+        quote_tokens = {
+            str(quote.get(key) or "").strip()
+            for key in ("sender_id", "sender_uin", "sender_name")
+        }
+        if quote_tokens & tokens:
+            return "me"
+        if any(quote.get(key) for key in ("sender_id", "sender_uin", "sender_name")):
+            return "other"
     return "none"
 
 

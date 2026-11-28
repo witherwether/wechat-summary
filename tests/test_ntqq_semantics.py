@@ -60,7 +60,7 @@ class NtqqSemanticsTests(unittest.TestCase):
             with open_source(config(), source_qq_nt=str(db), stats_only=True) as source:
                 chats = {c.id: c for c in source.list_chats()}
                 messages = source.messages(chats["qq-group:111"], DAY, DAY + timedelta(days=1))
-                self.assertEqual(len(messages), 3)
+                self.assertEqual(len(messages), 2)  # 无时间戳行不属于任何窗口
                 first = next(m for m in messages if m.extra.get("qq_seq") == 100).extra
                 self.assertEqual(first["source_kind"], "ntqq_db")
                 self.assertEqual(first["confidence"], "observed")
@@ -68,8 +68,12 @@ class NtqqSemanticsTests(unittest.TestCase):
                 self.assertTrue(first["captured_at"])
                 self.assertEqual(first["sent_at"], "2026-11-26T09:00:00+08:00")
                 self.assertNotEqual(first["sent_at"], first["captured_at"])
-                undated = next(m for m in messages if m.extra.get("qq_seq") == 102)
+                undated_rows = source.undated_messages(chats["qq-group:111"])
+                self.assertEqual(len(undated_rows), 1)
+                undated = undated_rows[0]
+                self.assertEqual(undated.extra.get("qq_seq"), 102)
                 self.assertIsNone(undated.extra["sent_at"])
+                self.assertTrue(undated.extra["sent_time_unknown"])
                 self.assertTrue(undated.extra["captured_at"])  # 绝不用 captured_at 冒充 sent_at
 
     def test_same_name_different_people_and_cross_group_id(self):
@@ -94,6 +98,8 @@ class NtqqSemanticsTests(unittest.TestCase):
             with open_source(config(), source_qq_nt=str(db), stats_only=True) as source:
                 chats = source.list_chats()
                 messages = [m for c in chats for m in source.messages(c, DAY, DAY + timedelta(days=1))]
+                # 无时间戳行单独取一桶；与窗口结果合起来才是库内真实行数。
+                messages.extend(source.undated_messages(chats[0]))
                 covs = [to_coverage_message(m) for m in messages]
                 self.assertEqual(len(messages_on_day(covs, DAY.date())), 3)
                 report, _ = build_coverage_report(messages, day=DAY.date(), sent_counts={"qq-group:111": 99})
@@ -115,6 +121,7 @@ class NtqqSemanticsTests(unittest.TestCase):
                 self.assertEqual(diagnosis["stats"], stats)
                 chats = source.list_chats()
                 messages = [m for c in chats for m in source.messages(c, DAY, DAY + timedelta(days=1))]
+                messages.extend(source.undated_messages(chats[0]))
                 self.assertTrue(messages)
                 self.assertTrue(all(m.text == "" for m in messages))
                 self.assertTrue(all(m.extra.get("text_redacted") for m in messages))
